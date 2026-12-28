@@ -287,6 +287,36 @@ def test_ntp_clock_reader_parses_chronyc_and_flags_unsynced_or_drifted_clocks() 
     assert isinstance(host_ntp.source, str) and len(host_ntp.source) > 0
 
 
+def test_negative_zero_ntp_offset_roundtrips_sqlite_without_breaking_sha256_chain(tmp_path: Path) -> None:
+    from sla_punk.evidence import GENESIS_HASH, freeze_evidence_bundle, verify_evidence_chain
+
+    # Sub-microsecond negative chronyc offset (-12 ns) rounds to IEEE 754 `-0.0` in Python
+    sub_us_neg_csv = (
+        "7F7F0101,169.254.169.123,3,1766965000.000,-0.000000012,0.000010,0.00001,0.001,0.001,0.1,0.01,0.01,Normal"
+    )
+    ntp = parse_chronyc_tracking_csv(sub_us_neg_csv, max_warn_offset_ms=250.0)
+    assert ntp.synchronized is True
+    assert ntp.offset_ms is not None
+
+    db = SqliteStorageEngine(tmp_path / "neg_zero.db")
+    db.init_schema()
+    bundle = freeze_evidence_bundle(
+        bundle_id="EV-NEGZERO1",
+        incident_id="INC-NEGZERO",
+        raw_logs=["PING 8.8.8.8: 100% packet loss"],
+        prev_hash=GENESIS_HASH,
+        created_at_utc=datetime(2026, 12, 28, 23, 47, tzinfo=UTC),
+        ntp_clock_offset_ms=ntp.offset_ms,
+        ntp_sync_status="chronyc",
+        provenance="automated_probe",
+        vantage_host="runnervmee2he",
+        contract_sha256="e9d00e15abd6a22f110853e99a35e1c7401cb892cd4ccc6cfea48c5f7602c2f2",
+    )
+    db.append_evidence_bundle(bundle)
+    reloaded = db.list_evidence_bundles("INC-NEGZERO")
+    assert verify_evidence_chain(reloaded) is True
+
+
 def test_contract_snapshot_sha256_survives_contract_edit_and_deletion_for_arbitration_export(
     project_root: Path,
     tmp_path: Path,

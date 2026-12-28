@@ -36,6 +36,12 @@ class NtpClockStatus:
     warning: str | None = None
 
 
+def _normalize_offset_ms(value: float) -> float:
+    """Round to 4 decimal places and canonicalize IEEE 754 `-0.0` to `0.0` across JSON/SQLite/PostgreSQL."""
+    rounded = round(float(value), 4)
+    return 0.0 if rounded == 0.0 else rounded
+
+
 def parse_chronyc_tracking_csv(csv_line: str, max_warn_offset_ms: float = 250.0) -> NtpClockStatus:
     """Parse `chronyc -c tracking` CSV output into millisecond clock offset & synchronization state."""
     parts = [p.strip() for p in csv_line.strip().splitlines()[0].split(",")]
@@ -67,7 +73,7 @@ def parse_chronyc_tracking_csv(csv_line: str, max_warn_offset_ms: float = 250.0)
             warning="Invalid numeric offset in `chronyc -c tracking`.",
         )
 
-    offset_ms = round(offset_sec * 1000.0, 4)
+    offset_ms = _normalize_offset_ms(offset_sec * 1000.0)
     warn: str | None = None
     if abs(offset_ms) > max_warn_offset_ms:
         warn = (
@@ -178,7 +184,7 @@ def _compute_hashes(
         "bundle_id": bundle_id,
         "incident_id": incident_id,
         "created_at_utc": created_at_iso,
-        "ntp_clock_offset_ms": round(ntp_clock_offset_ms, 4),
+        "ntp_clock_offset_ms": _normalize_offset_ms(ntp_clock_offset_ms),
         "raw_logs": list(raw_logs),
     }
     # Bind extended chain-of-custody fields into SHA-256 while preserving backward compatibility for legacy rows
@@ -219,11 +225,12 @@ def freeze_evidence_bundle(
     """Create an immutable SHA-256 hash-chained arbitration evidence bundle."""
     ts_iso = (created_at_utc or datetime.now(UTC)).isoformat()
     logs_tuple = tuple(raw_logs)
+    norm_offset = _normalize_offset_ms(ntp_clock_offset_ms)
     payload_sha, chain_sha = _compute_hashes(
         bundle_id=bundle_id,
         incident_id=incident_id,
         created_at_iso=ts_iso,
-        ntp_clock_offset_ms=ntp_clock_offset_ms,
+        ntp_clock_offset_ms=norm_offset,
         raw_logs=logs_tuple,
         prev_hash=prev_hash,
         ntp_sync_status=ntp_sync_status,
@@ -235,7 +242,7 @@ def freeze_evidence_bundle(
         bundle_id=bundle_id,
         incident_id=incident_id,
         created_at_utc=ts_iso,
-        ntp_clock_offset_ms=round(ntp_clock_offset_ms, 4),
+        ntp_clock_offset_ms=norm_offset,
         raw_logs=logs_tuple,
         prev_bundle_sha256=prev_hash,
         payload_sha256=payload_sha,
