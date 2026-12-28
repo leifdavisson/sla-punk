@@ -1,0 +1,52 @@
+# Changelog
+
+All notable changes to **SLA PUNK** (`sla-punk`) will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html),
+and all releases are distributed under the [GNU Affero General Public License v3.0 (GNU AGPLv3)](https://www.gnu.org/licenses/agpl-3.0.en.html).
+
+---
+
+## [Unreleased]
+
+### Planned
+- PostgreSQL 19 async driver pooling (`psycopg[binary]`) parity tests alongside the built-in zero-dependency [SQLite](https://www.sqlite.org/) engine.
+- Custom fiscal billing-cycle anchor windowing (`billing.billing_cycle_anchor_day` and `rolling_30d_prior_to_incident` PAYG window calculator) in `reporting.py`.
+- Dedicated Mean Time To Repair (`sla_targets.mttr_hours`) escalation credit calculator for fiber-cut contracts with standalone MTTR schedules.
+
+---
+
+## [0.1.0] - 2026-12-28
+
+### Added
+- **Contract Schema, Smart BYO-LLM Filter & Plain-English Importer (`sla_punk.schema`):**
+  - [Pydantic v2](https://docs.pydantic.dev/) & [PyYAML](https://pyyaml.org/) models supporting single-SKU (`monitored_service:`), multi-SKU (`monitored_services:`), `contractual`, `best_effort`, and `umbrella_template` draft contracts.
+  - Automatic LLM fenced-YAML extractor (`extract_yaml_from_llm_paste`), formatted number/null pre-filter (`normalize_imported_service_dict`), plain-English error translator (`ContractImportError`), and `resolve_system_config()` (`config/sla-punk.default.yaml` + `config/sla-punk.local.yaml`).
+  - Privacy-preserving copy-and-paste prompts in `templates/BYO_LLM_PROMPT.md` ("Steve from Accounting" 4-step workflow) and `templates/BYO_LLM_TEST_PLAN_PROMPT.md` (API/SLA Contract-Testing Analyst prompt).
+- **29 Built-In Provider Contract Templates (`templates/providers/`):**
+  - **ISP & Private Circuits (10):** Spectrum Enterprise DFI, AT&T Dedicated Internet (ADI), Verizon Internet Dedicated, Comcast Enterprise EDI, Starlink Business Priority, Lumen DIA Gold, Zayo DIA, Cogent On-Net DIA, Residential/SMB Best-Effort Broadband, and 21Vianet Azure ExpressRoute (China).
+  - **SSO & Identity (4):** Microsoft Entra ID, Google Cloud Identity / Workspace SSO, Okta Workforce Identity, and 21Vianet Entra ID (China).
+  - **Cloud & SaaS (7):** AWS EC2/S3, Microsoft Azure IaaS, Microsoft 365, Google Cloud Compute Engine, Google Workspace, 21Vianet Azure VMs (China), and 21Vianet Microsoft 365 (China).
+  - **Websites, CDNs & APIs (8):** [Cloudflare Enterprise](https://www.cloudflare.com/enterprise-sla/), [Fastly Edge Cloud/CDN](https://www.fastly.com/security-and-compliance/service-level-agreement/), Twilio REST API, GitHub Enterprise Cloud API, OpenAI Enterprise API, Anthropic Claude API, Stripe Payments API, and Generic Website / REST API.
+- **8 Built-In Probe Plugins & Drop-In Plugin SDK (`sla_punk.probes`):**
+  - `icmp` ([iputils `ping`](https://github.com/iputils/iputils)), `tcp`, `mtr` ([MTR `--json`](https://www.bitwizard.nl/mtr/)), `iperf3` ([iPerf3 `-J`](https://iperf.fr/) + `scripts/deploy-iperf3-receiver.sh`), `http_endpoint` ([HTTPX](https://www.python-httpx.org/) with status-code, substring, response-time ceiling, and arbitration header capture), `dns_check`, `tls_check` (X.509 expiry validation), `status_page_feed` (Atom/RSS/Statuspage JSON with DTD/XXE rejection), and dynamic `load_custom_plugins_from_dir()`.
+  - Every `ProbeResult` records the exact `executed_command` / request specification for audit traceability.
+- **Two-Stage Automatic Monitor & Non-Colliding Staggered Scheduler (`sla_punk.monitor`, `sla_punk.scheduler`):**
+  - Per-NIC staggered start offsets (`compute_staggered_offsets`) and async mutex (`NicProbeLockRegistry`) preventing concurrent `iperf3` and latency probes on the same interface.
+  - Stage 1 lightweight routine checks + rolling HTTP error-rate evaluation (`max_http_error_rate_pct`) -> Stage 2 Gate A local LAN gateway canary (`local_fault_suspected`) & daemon heartbeat check (`probe_offline_gap`) -> Stage 2 Gate B immediate `mtr` / `status_page_feed` proof capture -> Stage 2 Gate C flapping-deduplicated incident creation (`IncidentTracker`).
+- **Legally Defensible Chain-of-Custody & Tamper-Evident Arbitration Engine (`sla_punk.evidence`, `sla_punk.storage`):**
+  - SHA-256 hash-chained `ArbitrationEvidenceBundle` (`GENESIS_HASH` -> `payload_sha256` -> `chain_sha256`) protected by database-level `BEFORE UPDATE` and `BEFORE DELETE` append-only SQL triggers.
+  - Real host NTP clock synchronization and drift reader (`read_local_ntp_status()` via [Chrony `chronyc`](https://chrony-project.org/) and [systemd `timedatectl`](https://www.freedesktop.org/software/systemd/man/latest/timedatectl.html)) with `>250 ms` drift warnings instead of synthetic zero offsets.
+  - Immutable breach-time contract snapshot (`contract_snapshot_json` + `contract_sha256`), vantage hostname, and explicit telemetry provenance (`automated_probe` vs. `manual_operator_entry`) preserved even if a contract is subsequently edited or deleted.
+  - Append-only `incident_audit_log` table recording every incident creation and claim transition (UTC timestamp, authenticated actor email, RBAC role, auth method, ticket #, RFO notes, credit amount, and SHA-256 event digest).
+  - Standalone `export_arbitration_zip()` (`VERIFY.md`, `contract_snapshot.yaml`, `evidence_chain.json`, `claim_audit_log.json`, `logs/*.log`, and `sha256sums.txt` passing `sha256sum -c sha256sums.txt`) and explicit operational/non-legal-advice evidentiary notices across Web UI, CLI, reports, and ZIP packages.
+- **FastAPI "Office" Portal, OIDC/Break-Glass RBAC & Dual Branding (`sla_punk.webapp`, `sla_punk.security`):**
+  - Clean corporate [FastAPI](https://fastapi.tiangolo.com/) + [HTMX](https://htmx.org/) + [Tailwind CSS](https://tailwindcss.com/) portal with live `Auto-Monitor: ACTIVE` & `UP` / `DEGRADED` / `DOWN` / `DRAFT` badges, urgent red `clock_starts_on: ticket_open` banners, 1-click Copy/Paste BYO-LLM contract importer, incident claim tracker, printable/CSV CBO monthly compliance reports (`sla_punk.reporting`), and 80s/90s Punk Zine GitHub Pages site (`docs/index.html`).
+  - OIDC Authorization Code + PKCE (`S256`) SSO for [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity-platform/v2-protocols-oidc), [Google Workspace](https://developers.google.com/identity/openid-connect/openid-connect), and [Okta](https://developer.okta.com/docs/concepts/oauth-openid/) with automatic SSO Provider SLA provisioning (`sla_punk.setup_wizard`), IdP group-to-role mapping (`neteng`, `helpdesk`, `cbo`), Fernet encryption at rest (`SLA_PUNK_MASTER_KEY`), and offline RFC 7914 `scrypt` Break-Glass Local Admin login.
+- **Email Relays, Deadline Reminders & Exporters (`sla_punk.notifications`, `sla_punk.exporters`):**
+  - Strict audience separation between Internal Help Desk, Internal CBO, and External Vendor NOC/CSP packages.
+  - [Microsoft Graph `Mail.Send`](https://learn.microsoft.com/en-us/graph/api/user-sendmail) OAuth 2.0 Client Credentials sender, [Google Workspace `smtp-relay.gmail.com`](https://support.google.com/a/answer/2956491) sender, idempotent `30m` ticket-clock nag + `168h`/`72h`/`24h` claim-window reminders, [Prometheus](https://prometheus.io/) `/metrics` endpoint, and [LibreNMS](https://www.librenms.org/) / Slack / Microsoft Teams / PagerDuty Events v2 webhooks.
+- **CLI, Unix Manual Page & CI/Release Automation (`sla_punk.cli`, `man/sla-punk.1`, `.github/workflows/`):**
+  - `sla-punk` CLI (`validate`, `schedule preview`, `probe run`, `setup-sso`, `init-key`, `delete`, `verify-evidence`, `export-evidence`, `daemon start [--enforce-auth] [--reload] [--no-auto-monitor]`).
+  - [Groff](https://www.gnu.org/software/groff/)-validated `man/sla-punk.1` manual page, complete `docs/yaml-wiring-and-reference.md`, `docs/release-checklist.md`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`, and 150+ [pytest](https://docs.pytest.org/) & [Ruff](https://docs.astral.sh/ruff/) checks including a 58-case verbatim contract traceability suite (`tests/contract_plans/TRACEABILITY.md`).

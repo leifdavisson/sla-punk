@@ -1,0 +1,44 @@
+monitored_service:
+  name: "Starlink Business Priority Terminal"
+  service_category: "isp_circuit"
+  provider: "Starlink"
+  sla_tier_mode: "contractual"
+  service_identifier: "REPLACE-WITH-KIT-OR-UT-ID"
+  account_number: "REPLACE-WITH-STARLINK-ACCT"
+  billing:
+    monthly_recurring_charge: 250.00
+    currency: "USD"
+    billing_cycle_anchor_day: 1
+  probe_config:
+    source_binding: null
+    local_gateway_canary: "192.168.100.1"
+    target: "1.1.1.1"
+    recommended_interval_sec: 300
+    breach_consecutive_failures: 2
+    lightweight_probes: ["icmp", "tcp", "mtr"]
+    heavy_probes: []
+  sla_targets:
+    availability_pct: 99.9
+    min_continuous_outage_minutes: 1 # Outages >= 60s count toward monthly threshold
+  credit_rules:
+    clock_starts_on: "outage_start"
+    credit_issuance: "automatic_verify" # Automatic 20% credit; CBO verifies next invoice
+    credit_unit: "pct_mrc"
+    ticket_open_deadline_hours: null
+    initial_notice_business_days: null
+    claim_window_days: 30
+    monthly_credit_cap_pct: 20
+    credit_tiers:
+      - downtime_min: 44
+        credit_value: 20
+  internal_contacts:
+    helpdesk_email: "helpdesk@example.org"
+    neteng_email: "neteng@example.org"
+    business_office_email: "cbo@example.org"
+  external_contacts:
+    noc_email: null
+    noc_phone: null
+    support_portal_url: "https://www.starlink.com/account"
+    reseller_csp_email: null
+    billing_dispute_email: null
+    account_rep_email: null

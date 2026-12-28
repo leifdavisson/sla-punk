@@ -1,0 +1,43 @@
+monitored_service:
+  name: "Microsoft 365 Online Services (Exchange / Teams / SharePoint)"
+  service_category: "saas"
+  provider: "Microsoft 365"
+  sla_tier_mode: "contractual"
+  service_identifier: "REPLACE-WITH-M365-TENANT-ID"
+  account_number: "REPLACE-WITH-M365-SUBSCRIPTION-ID"
+  billing:
+    monthly_recurring_charge: 3500.00
+    currency: "USD"
+    billing_cycle_anchor_day: 1
+  probe_config:
+    target: "https://outlook.office365.com/owa/healthcheck.htm"
+    recommended_interval_sec: 600
+    breach_consecutive_failures: 3
+    lightweight_probes: ["http_endpoint", "dns_check", "tls_check"]
+    heavy_probes: []
+    http_config:
+      method: "GET"
+      expected_status_codes: [200]
+      capture_response_headers: ["request-id", "x-feserver"]
+  sla_targets:
+    availability_pct: 99.9
+  credit_rules:
+    clock_starts_on: "outage_start"
+    credit_issuance: "manual_claim"
+    credit_unit: "pct_mrc"
+    claim_window_days: 30 # Strict 1-month post-billing-month deadline!
+    monthly_credit_cap_pct: 100
+    credit_tiers:
+      - uptime_below_pct: 99.9
+        credit_value: 25
+      - uptime_below_pct: 99.0
+        credit_value: 50
+      - uptime_below_pct: 95.0
+        credit_value: 100
+  internal_contacts:
+    helpdesk_email: "helpdesk@example.org"
+    neteng_email: "neteng@example.org"
+    business_office_email: "cbo@example.org"
+  external_contacts:
+    support_portal_url: "https://admin.microsoft.com/"
+    reseller_csp_email: null # Required if licensed via CSP Partner

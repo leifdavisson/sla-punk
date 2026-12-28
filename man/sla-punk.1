@@ -1,0 +1,362 @@
+.\" SPDX-License-Identifier: AGPL-3.0-or-later
+.\" Manual page for sla-punk(1)
+.TH SLA-PUNK 1 "December 2026" "sla-punk 0.1.0" "SLA PUNK System Administration Manual"
+.SH NAME
+sla\-punk \- contract\-driven circuit, cloud, SSO, website, and API SLA compliance monitor and tamper\-evident arbitration CLI
+.SH SYNOPSIS
+.B sla\-punk
+.RB [ \-\-version ]
+.RB [ \-h | \-\-help ]
+.I command
+.RI [ options ]
+.PP
+.B sla\-punk validate
+.I path
+.br
+.B sla\-punk schedule preview
+.I path
+.br
+.B sla\-punk probe run
+.B \-\-contract
+.I yaml_file
+.RB [ \-\-target
+.IR host_or_url ]
+.RB [ \-\-include\-heavy ]
+.RB [ \-\-plugins\-dir
+.IR dir ]
+.RB [ \-\-db
+.IR sqlite_file ]
+.br
+.B sla\-punk setup\-sso
+.B \-\-provider
+.RI { microsoft_entra_id | google_workspace | okta }
+.B \-\-tenant
+.I id_or_domain
+.B \-\-client\-id
+.I id
+.B \-\-client\-secret
+.I secret
+.RB [ \-\-mrc
+.IR usd ]
+.RB [ \-\-no\-auto\-sla ]
+.RB [ \-\-templates\-root
+.IR dir ]
+.RB [ \-\-out\-dir
+.IR dir ]
+.RB [ \-\-db
+.IR sqlite_file ]
+.br
+.B sla\-punk init\-key
+.br
+.B sla\-punk delete
+.B \-\-service\-id
+.I identifier
+.RB [ \-\-db
+.IR sqlite_file ]
+.br
+.B sla\-punk verify\-evidence
+.B \-\-incident\-id
+.I id
+.RB [ \-\-db
+.IR sqlite_file ]
+.br
+.B sla\-punk export\-evidence
+.B \-\-incident\-id
+.I id
+.RB [ \-\-out\-dir
+.IR dir ]
+.RB [ \-\-db
+.IR sqlite_file ]
+.br
+.B sla\-punk daemon start
+.RB [ \-\-host
+.IR addr ]
+.RB [ \-\-port
+.IR port ]
+.RB [ \-\-db
+.IR sqlite_file ]
+.RB [ \-\-templates\-root
+.IR dir ]
+.RB [ \-\-config
+.IR yaml_file ]
+.RB [ \-\-enforce\-auth ]
+.RB [ \-\-reload ]
+.RB [ \-\-no\-auto\-monitor ]
+.SH DESCRIPTION
+.B sla\-punk
+is the command\-line administration, probe execution, cryptographic verification, and daemon launcher utility for
+.BR "SLA PUNK" .
+It parses carrier, cloud, Single Sign\-On (SSO), CDN, website, and API Service Level Agreement (SLA) contracts defined in YAML, schedules non\-colliding staggered probes per network interface, isolates local power/CPE failures via LAN gateway canaries, locks raw diagnostic logs into an append\-only SHA\-256 hash chain with host NTP clock synchronization metadata, and drives ticket and credit\-recovery workflows across Network Engineering, Help Desk, and the Business Office (CBO).
+.PP
+All confidential PDF or Word contracts remain outside
+.B sla\-punk
+using a Bring\-Your\-Own\-LLM (BYO\-LLM) copy\-and\-paste workflow; no external LLM API keys are embedded in the daemon or CLI.
+.SH COMMANDS
+.TP
+.BI "validate " path
+Validate a single contract YAML file (supporting both single\-SKU
+.B monitored_service:
+and multi\-SKU
+.B monitored_services:
+schemas) or recursively validate every
+.I *.yaml
+preset inside
+.IR path .
+Translates schema errors into plain\-English remediation bullets.
+.TP
+.BI "schedule preview " path
+Compute and print the staggered per\-NIC probe schedule (interval in seconds, non\-colliding start offset,
+.B LIGHT
+vs.
+.B HEAVY
+slot classification, and assigned probe plugins) for one or more YAML contracts without executing network traffic.
+.TP
+.B probe run
+Execute configured Stage 1/2 lightweight probes
+.RI ( icmp ", " tcp ", " mtr ", " http_endpoint ", " dns_check ", " tls_check ", " status_page_feed )
+once against
+.B \-\-contract
+and persist the resulting telemetry and exact executed command string to SQLite.
+Pass
+.B \-\-include\-heavy
+to also run bandwidth\-capped
+.B iperf3
+throughput/jitter checks,
+.B \-\-target
+to override the contract endpoint for staging verification, and
+.B \-\-plugins\-dir
+to load custom drop\-in Python probe plugins.
+.TP
+.B setup\-sso
+Encrypt and persist OpenID Connect (OIDC PKCE S256) credentials for
+.BR microsoft_entra_id ,
+.BR google_workspace ,
+or
+.B okta
+using
+.BR SLA_PUNK_MASTER_KEY .
+Unless
+.B \-\-no\-auto\-sla
+is passed, automatically provisions an active SLA monitoring contract for the identity provider itself so authentication outages accrue recoverable credits while offline Break\-Glass Local Admin login remains available.
+.TP
+.B init\-key
+Generate a cryptographically random 32\-byte URL\-safe Base64 Fernet master key suitable for
+.B SLA_PUNK_MASTER_KEY
+in
+.IR .env .
+.TP
+.B delete
+Remove an active or draft contract and its raw rolling ping metrics by
+.BR \-\-service\-id .
+Append\-only
+.B arbitration_evidence
+bundles, breach\-time frozen contract snapshots, and
+.B incident_audit_log
+entries are permanently preserved for 7\-year audit and arbitration integrity.
+.TP
+.B verify\-evidence
+Recompute every canonical JSON payload digest and SHA\-256 chain link from
+.B GENESIS_HASH
+.RI ( 0000...0000 )
+for
+.BR \-\-incident\-id .
+Exits with status
+.B 0
+if intact or
+.B 2
+if any log character, timestamp, NTP record, provenance tag, or chain pointer has been altered.
+.TP
+.B export\-evidence
+Verify the SHA\-256 evidence chain for
+.B \-\-incident\-id
+and export a standalone, offline\-verifiable archive
+.I arbitration_<INCIDENT_ID>.zip
+into
+.B \-\-out\-dir
+(default:
+.IR data/exports ).
+Each archive contains the immutable breach\-time
+.IR contract_snapshot.yaml ,
+.IR evidence_chain.json ,
+.IR claim_audit_log.json ,
+individual raw probe logs under
+.IR logs/ ,
+.IR VERIFY.md ,
+and
+.I sha256sums.txt
+verifiable on any POSIX system via
+.BR "sha256sum \-c sha256sums.txt" .
+.TP
+.B daemon start
+Launch the FastAPI Operations & Credit Recovery Web UI alongside the two\-stage background
+.B AutomaticSlaMonitor
+worker. Pass
+.B \-\-enforce\-auth
+in production to require OIDC SSO or offline Break\-Glass Local Admin authentication,
+.B \-\-config
+to load a custom system configuration YAML,
+.B \-\-no\-auto\-monitor
+to run the Web UI without background network probing, or
+.B \-\-reload
+during local template development.
+.SH ENVIRONMENT
+.TP
+.B SLA_PUNK_MASTER_KEY
+32\-byte URL\-safe Base64 Fernet master key used to encrypt OIDC client secrets, Microsoft Graph credentials, and SMTP passwords at rest and to derive HMAC\-SHA256 session signing keys.
+.TP
+.B SLA_PUNK_DB_PATH
+Override default SQLite database path (default:
+.IR data/slapunk.sqlite3 ).
+.TP
+.B SLA_PUNK_ENFORCE_AUTH
+Set to
+.B 1
+to disable the local development convenience session and enforce OIDC SSO or Break\-Glass Local Admin login on all Web UI routes.
+.TP
+.B SLA_PUNK_BREAKGLASS_USER
+Offline Break\-Glass Local Admin username (default:
+.IR admin ).
+.TP
+.B SLA_PUNK_BREAKGLASS_PASSWORD_HASH
+RFC 7914 memory\-hard
+.B scrypt
+password hash
+.RI ( scrypt$16384$8$1$<salt>$<dk> )
+for offline Break\-Glass Local Admin sign\-in when WAN circuits or external OIDC providers are unreachable.
+.TP
+.B SLA_PUNK_ENABLE_AUTO_MONITOR
+Set internally by
+.B sla\-punk daemon start
+.RB ( 1
+by default;
+.B 0
+when
+.B \-\-no\-auto\-monitor
+is specified).
+.SH FILES
+.TP
+.I config/sla\-punk.default.yaml
+System\-wide default daemon, Break\-Glass security, OIDC RBAC group mapping, staggered scheduler, flapping deduplication, NTP drift warning threshold, and retention configuration.
+.TP
+.I config/sla\-punk.local.yaml
+Optional local operator override file merged cleanly over
+.IR config/sla\-punk.default.yaml .
+.TP
+.I templates/providers/
+Built\-in library of 29 pre\-configured ISP, Private Circuit, SSO/Identity, Cloud/SaaS, CDN, Website, and API SLA contract YAML templates.
+.TP
+.I templates/BYO_LLM_PROMPT.md
+Copy\-and\-paste contract extraction prompt for parsing custom PDF/DOCX Master Service Agreements in an organization\-approved LLM without exposing contracts to
+.BR sla\-punk .
+.TP
+.I data/slapunk.sqlite3
+Default SQLite database containing
+.IR monitored_services ,
+.IR probe_metrics ,
+.IR incidents ,
+append\-only
+.IR arbitration_evidence ,
+and append\-only
+.IR incident_audit_log .
+.SH EXIT STATUS
+.TP
+.B 0
+Command succeeded; all validated contracts passed, probes met SLA targets, or SHA\-256 evidence chain verified intact.
+.TP
+.B 1
+Configuration, validation, file\-not\-found, or missing\-record error.
+.TP
+.B 2
+Active SLA probe failure/degradation detected during
+.BR "probe run" ,
+or cryptographic tampering detected during
+.B verify\-evidence
+or
+.BR export\-evidence .
+.SH LEGAL DEFENSIBILITY & CHAIN OF CUSTODY
+To withstand carrier NOC or vendor billing scrutiny during SLA credit claims and formal fee disputes,
+.B sla\-punk
+enforces five technical chain\-of\-custody controls across both the CLI and Web UI:
+.IP "1." 4
+.B Immutable Append\-Only Storage:
+Both
+.I arbitration_evidence
+and
+.I incident_audit_log
+enforce database\-level
+.B BEFORE UPDATE
+and
+.B BEFORE DELETE
+triggers that abort any attempt to mutate or erase historical logs or claim transitions.
+.IP "2." 4
+.B Breach\-Time Contract Snapshot Digest:
+At the exact UTC instant an incident opens,
+.B sla\-punk
+freezes the active contract JSON and its canonical SHA\-256 digest
+.RI ( contract_sha256 )
+onto the incident record and each evidence bundle. Subsequent contract edits or contract deletions cannot retroactively alter credit tiers or break arbitration exports.
+.IP "3." 4
+.B Vantage, Command & Provenance Attribution:
+Every probe result records the exact executed command or request specification, local vantage hostname, and explicit provenance
+.RI ( automated_probe
+vs.
+.IR manual_operator_entry ),
+while every claim status change records the authenticated actor email, RBAC role, authentication method, and UTC timestamp.
+.IP "4." 4
+.B Host NTP Clock Verification:
+Evidence bundles query local clock synchronization via
+.BR chronyc (1)
+or
+.BR timedatectl (1)
+without fabricating synthetic zero offsets, flagging any unsynchronized clock or drift exceeding
+.I max_warn_ntp_offset_ms
+(default 250 ms).
+.IP "5." 4
+.B Evidentiary Disclaimer:
+NOTICE: SLA PUNK records automated operational network/service telemetry and computes estimated contractual SLA credits from user\-supplied parameters. Output constitutes technical diagnostic evidence and operational accounting estimates \(em not formal legal advice. Verify executed Master Service Agreements (MSAs) and consult qualified legal counsel prior to formal arbitration or fee disputes.
+.SH EXAMPLES
+Validate all 29 built\-in provider templates:
+.PP
+.RS 4
+.nf
+sla\-punk validate templates/providers
+.fi
+.RE
+.PP
+Preview staggered per\-NIC probe schedules across active contracts:
+.PP
+.RS 4
+.nf
+sla\-punk schedule preview templates/providers/isp
+.fi
+.RE
+.PP
+Generate a master encryption key and start the production Web UI & background monitor with authentication enforced:
+.PP
+.RS 4
+.nf
+export SLA_PUNK_MASTER_KEY="$(sla\-punk init\-key)"
+sla\-punk daemon start \-\-host 0.0.0.0 \-\-port 8080 \-\-enforce\-auth
+.fi
+.RE
+.PP
+Verify and export a standalone SHA\-256 arbitration ZIP archive from an SSH session:
+.PP
+.RS 4
+.nf
+sla\-punk verify\-evidence \-\-incident\-id INC\-00001
+sla\-punk export\-evidence \-\-incident\-id INC\-00001 \-\-out\-dir ./exports
+.fi
+.RE
+.SH LICENSE
+Copyright (C) 2026 SLA PUNK Contributors.
+Licensed under the
+.B GNU Affero General Public License v3.0 or later (GNU AGPLv3)
+<https://www.gnu.org/licenses/agpl\-3.0.en.html>.
+.SH SEE ALSO
+.BR ping (8),
+.BR mtr (8),
+.BR iperf3 (1),
+.BR chronyc (1),
+.BR timedatectl (1),
+.BR sha256sum (1)

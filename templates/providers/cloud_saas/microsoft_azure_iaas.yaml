@@ -1,0 +1,44 @@
+monitored_service:
+  name: "Microsoft Azure Infrastructure (Multi-AZ)"
+  service_category: "cloud_iaas"
+  provider: "Microsoft Azure"
+  sla_tier_mode: "contractual"
+  service_identifier: "REPLACE-WITH-AZURE-SUBSCRIPTION-ID"
+  account_number: "REPLACE-WITH-BILLING-ACCOUNT"
+  billing:
+    monthly_recurring_charge: 2000.00
+    currency: "USD"
+    billing_cycle_anchor_day: 1
+  probe_config:
+    target: "https://REPLACE-AZURE-WORKLOAD.westus2.cloudapp.azure.com/health"
+    recommended_interval_sec: 300
+    breach_consecutive_failures: 3
+    lightweight_probes: ["http_endpoint", "dns_check", "tls_check", "status_page_feed"]
+    heavy_probes: []
+    http_config:
+      method: "GET"
+      expected_status_codes: [200]
+      capture_response_headers: ["x-ms-request-id"]
+      status_page_feed_url: "https://azure.status.microsoft/en-us/status/feed/"
+  sla_targets:
+    availability_pct: 99.99
+  credit_rules:
+    clock_starts_on: "outage_start"
+    credit_issuance: "manual_claim"
+    credit_unit: "pct_mrc"
+    claim_window_days: 60 # Within 2 months of billing month-end
+    monthly_credit_cap_pct: 100
+    credit_tiers:
+      - uptime_below_pct: 99.99
+        credit_value: 10
+      - uptime_below_pct: 99.0
+        credit_value: 25
+      - uptime_below_pct: 95.0
+        credit_value: 100
+  internal_contacts:
+    helpdesk_email: "helpdesk@example.org"
+    neteng_email: "neteng@example.org"
+    business_office_email: "cbo@example.org"
+  external_contacts:
+    support_portal_url: "https://portal.azure.com/#view/Microsoft_Azure_Support/HelpAndSupportBlade"
+    reseller_csp_email: null

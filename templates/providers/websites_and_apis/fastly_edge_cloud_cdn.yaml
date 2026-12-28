@@ -1,0 +1,62 @@
+# Fastly Network Services SLA (applies to Gold & Enterprise Support tiers; set `sla_tier_mode: best_effort`
+# for Free or Standard self-serve plans without Gold/Enterprise Support).
+# Notes from Fastly Standard SLA Terms:
+# - "Degraded Performance": Error conditions under Fastly's control that are reproducible/observable and
+#   require redirecting traffic off Fastly (excludes web UI/API maintenance).
+# - Approved credits apply on the invoice two months following the month incurred; pending claims do not
+#   excuse paying current invoices when due.
+# - Termination right: Termed subscribers may terminate within 30 days if degraded performance exceeds
+#   7.2 hours (432 min) in a single month or across three contiguous months.
+# - Auxiliary Next-Gen WAF / Signal Sciences Hosted Dashboard carries a separate 99.9% SLA (5%-20% credits).
+monitored_service:
+  name: "Fastly Edge Cloud / CDN & Network Services"
+  service_category: "web_app"
+  provider: "Fastly"
+  sla_tier_mode: "contractual" # Switch to `best_effort` if not subscribed to Fastly Gold or Enterprise Support
+  service_identifier: "REPLACE-WITH-FASTLY-SERVICE-ID"
+  account_number: "REPLACE-WITH-FASTLY-CUSTOMER-ID"
+  billing:
+    monthly_recurring_charge: 2500.00
+    currency: "USD"
+    billing_cycle_anchor_day: 1
+  probe_config:
+    target: "https://REPLACE-YOUR-EDGE-DOMAIN.global.ssl.fastly.net/healthz"
+    recommended_interval_sec: 180
+    breach_consecutive_failures: 3
+    lightweight_probes: ["http_endpoint", "dns_check", "tls_check", "mtr", "status_page_feed"]
+    heavy_probes: []
+    http_config:
+      method: "GET"
+      expected_status_codes: [200]
+      capture_response_headers: ["x-served-by", "x-cache", "x-timer", "fastly-restarts"]
+      status_page_feed_url: "https://www.fastlystatus.com/rss/"
+  sla_targets:
+    availability_pct: 100.0
+  credit_rules:
+    clock_starts_on: "outage_start"
+    credit_issuance: "manual_claim"
+    credit_unit: "pct_mrc"
+    claim_window_days: 30 # Must submit credit request within 30 days of degraded performance event
+    monthly_credit_cap_pct: 50
+    credit_tiers:
+      - uptime_below_pct: 100.0  # < 100.0% down to 99.99% (up to ~4.32 min) -> 1%
+        credit_value: 1
+      - uptime_below_pct: 99.99  # < 99.99% down to 99.9% (up to ~43.8 min) -> 5%
+        credit_value: 5
+      - uptime_below_pct: 99.9   # < 99.9% down to 99.0% (up to ~7.2 hrs) -> 10%
+        credit_value: 10
+      - uptime_below_pct: 99.0   # < 99.0% down to 98.0% (up to ~14.4 hrs) -> 25%
+        credit_value: 25
+      - uptime_below_pct: 98.0   # < 98.0% (> 864 min) -> 50% (monthly cap)
+        credit_value: 50
+  internal_contacts:
+    helpdesk_email: "helpdesk@example.org"
+    neteng_email: "neteng@example.org"
+    business_office_email: "cbo@example.org"
+  external_contacts:
+    noc_email: "support@fastly.com"
+    noc_phone: null
+    support_portal_url: "https://support.fastly.com/"
+    reseller_csp_email: null
+    billing_dispute_email: "billing@fastly.com"
+    account_rep_email: null

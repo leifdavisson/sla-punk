@@ -1,0 +1,40 @@
+monitored_service:
+  name: "Twilio Communications REST API"
+  service_category: "api_provider"
+  provider: "Twilio"
+  sla_tier_mode: "contractual"
+  service_identifier: "REPLACE-WITH-TWILIO-ACCOUNT-SID"
+  account_number: "REPLACE-WITH-TWILIO-BILLING-ACCT"
+  billing:
+    monthly_recurring_charge: 800.00
+    currency: "USD"
+    billing_cycle_anchor_day: 1
+  probe_config:
+    target: "https://api.twilio.com/2010-04-01/"
+    recommended_interval_sec: 300
+    breach_consecutive_failures: 2
+    lightweight_probes: ["http_endpoint", "dns_check", "tls_check", "status_page_feed"]
+    heavy_probes: []
+    http_config:
+      method: "GET"
+      expected_status_codes: [200, 401] # 401 proves edge + API router are alive without burning API quota
+      capture_response_headers: ["twilio-request-id"]
+      status_page_feed_url: "https://status.twilio.com/history.atom"
+  sla_targets:
+    availability_pct: 99.95 # Set to 99.99 if on Twilio Enterprise Edition
+    min_continuous_outage_minutes: 5
+  credit_rules:
+    clock_starts_on: "outage_start"
+    credit_issuance: "manual_claim"
+    credit_unit: "pct_mrc"
+    claim_window_days: 30 # Support ticket titled "SLA Claim" within 30d of month-end
+    monthly_credit_cap_pct: 100
+    credit_tiers:
+      - uptime_below_pct: 99.95
+        credit_value: 10
+  internal_contacts:
+    helpdesk_email: "helpdesk@example.org"
+    neteng_email: "neteng@example.org"
+    business_office_email: "cbo@example.org"
+  external_contacts:
+    support_portal_url: "https://console.twilio.com/"

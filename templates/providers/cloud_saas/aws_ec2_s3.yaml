@@ -1,0 +1,43 @@
+monitored_service:
+  name: "AWS Region Compute & S3 (Multi-AZ)"
+  service_category: "cloud_iaas"
+  provider: "Amazon Web Services (AWS)"
+  sla_tier_mode: "contractual"
+  service_identifier: "REPLACE-WITH-AWS-ACCOUNT-AND-REGION"
+  account_number: "REPLACE-WITH-AWS-ACCOUNT-ID"
+  billing:
+    monthly_recurring_charge: 2500.00
+    currency: "USD"
+    billing_cycle_anchor_day: 1
+  probe_config:
+    target: "https://s3.us-west-2.amazonaws.com"
+    recommended_interval_sec: 300
+    breach_consecutive_failures: 3
+    lightweight_probes: ["http_endpoint", "dns_check", "tls_check", "status_page_feed"]
+    heavy_probes: []
+    http_config:
+      method: "HEAD"
+      expected_status_codes: [200, 301, 307, 403, 405]
+      capture_response_headers: ["x-amz-request-id", "x-amz-id-2"]
+      status_page_feed_url: "https://status.aws.amazon.com/rss/all.rss"
+  sla_targets:
+    availability_pct: 99.99
+  credit_rules:
+    clock_starts_on: "outage_start"
+    credit_issuance: "manual_claim"
+    credit_unit: "pct_mrc"
+    claim_window_days: 60 # End of 2nd billing cycle after incident
+    monthly_credit_cap_pct: 100
+    credit_tiers:
+      - uptime_below_pct: 99.99
+        credit_value: 10
+      - uptime_below_pct: 99.0
+        credit_value: 30
+      - uptime_below_pct: 95.0
+        credit_value: 100
+  internal_contacts:
+    helpdesk_email: "helpdesk@example.org"
+    neteng_email: "neteng@example.org"
+    business_office_email: "cbo@example.org"
+  external_contacts:
+    support_portal_url: "https://console.aws.amazon.com/support/home"

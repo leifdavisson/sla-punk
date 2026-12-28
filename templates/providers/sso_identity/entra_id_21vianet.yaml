@@ -1,0 +1,56 @@
+# Verified against 21Vianet Online Services SLA (Dec 1, 2026 — Section 2.3.1 Microsoft Entra ID Basic/Premium & B2C)
+# Note: 21Vianet Entra ID specifies 4 credit tiers (10% / 25% / 50% / 100%).
+monitored_service:
+  name: "21Vianet Microsoft Entra ID China (SSO / Token SLA)"
+  service_category: "sso_identity"
+  provider: "21Vianet (Shanghai Blue Cloud Technology Co., Ltd.)"
+  sla_tier_mode: "contractual"
+  service_identifier: "REPLACE-WITH-21V-ENTRA-TENANT-ID"
+  account_number: "REPLACE-WITH-21V-SUBSCRIPTION-ID"
+  billing:
+    period_type: "calendar_month"
+    monthly_recurring_charge: 1500.00
+    currency: "CNY"
+    billing_cycle_anchor_day: 1
+  probe_config:
+    target: "https://login.partner.microsoftonline.cn/common/v2.0/.well-known/openid-configuration"
+    recommended_interval_sec: 300
+    breach_consecutive_failures: 3
+    lightweight_probes: ["http_endpoint", "dns_check", "tls_check"]
+    heavy_probes: []
+    http_config:
+      method: "GET"
+      expected_status_codes: [200]
+      capture_response_headers: ["x-ms-request-id", "x-ms-ests-server"]
+  sla_targets:
+    availability_pct: 99.99
+  credit_rules:
+    clock_starts_on: "outage_start"
+    credit_issuance: "manual_claim"
+    credit_unit: "pct_mrc_or_service_days"
+    claim_deadline_anchor: "incident_end"
+    claim_window_days: 60
+    monthly_credit_cap_pct: 100
+    required_claim_fields:
+      - "(i) Detailed description of the Incident"
+      - "(ii) Time and duration of downtime"
+      - "(iii) Affected resource names / Tenant GUID"
+      - "(iv) Number and location(s) of affected users"
+      - "(v) Description of token/login errors"
+    credit_tiers:
+      - uptime_below_pct: 99.99
+        credit_value: 10
+      - uptime_below_pct: 99.9
+        credit_value: 25
+      - uptime_below_pct: 99.0
+        credit_value: 50
+      - uptime_below_pct: 95.0
+        credit_value: 100
+  internal_contacts:
+    helpdesk_email: "helpdesk@example.org"
+    neteng_email: "neteng@example.org"
+    business_office_email: "cbo@example.org"
+  external_contacts:
+    support_portal_url: "https://support.azure.cn/support/support-azure/"
+    additional_support_portals:
+      m365_partner_portal: "https://portal.partner.microsoftonline.cn/Support/SupportOverview.aspx"

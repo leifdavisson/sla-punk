@@ -1,0 +1,48 @@
+monitored_service:
+  name: "Zayo Dedicated Internet Access"
+  service_category: "isp_circuit"
+  provider: "Zayo Group"
+  sla_tier_mode: "contractual"
+  service_identifier: "REPLACE-WITH-ZAYO-CID"
+  account_number: "REPLACE-WITH-ACCT"
+  billing:
+    monthly_recurring_charge: 1750.00
+    currency: "USD"
+    billing_cycle_anchor_day: 1
+  probe_config:
+    source_binding: null
+    local_gateway_canary: "192.168.1.1"
+    target: "1.1.1.1"
+    recommended_interval_sec: 300
+    breach_consecutive_failures: 2
+    lightweight_probes: ["icmp", "tcp", "mtr"]
+    heavy_probes: []
+  sla_targets:
+    availability_pct: 99.99
+    min_continuous_outage_minutes: 1
+    mttr_hours: 4
+  credit_rules:
+    clock_starts_on: "outage_start"
+    credit_issuance: "manual_claim"
+    credit_unit: "pct_mrc"
+    ticket_open_deadline_hours: 24
+    initial_notice_business_days: null
+    claim_window_days: 30
+    monthly_credit_cap_pct: 100
+    credit_tiers:
+      - downtime_min: 5
+        downtime_max: 240
+        credit_value: 10
+      - downtime_min: 241
+        credit_value: 25
+  internal_contacts:
+    helpdesk_email: "helpdesk@example.org"
+    neteng_email: "neteng@example.org"
+    business_office_email: "cbo@example.org"
+  external_contacts:
+    noc_email: "ncc@zayo.com"
+    noc_phone: "888-404-9296"
+    support_portal_url: "https://tranzact.zayo.com/"
+    reseller_csp_email: null
+    billing_dispute_email: null
+    account_rep_email: null

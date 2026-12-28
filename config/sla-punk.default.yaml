@@ -1,0 +1,94 @@
+# ============================================================================
+# SLA PUNK — Default Configuration (config/sla-punk.default.yaml)
+# Copy overrides to `config/sla-punk.local.yaml`
+# ============================================================================
+
+app:
+  name: "SLA PUNK"
+  webui_theme: "office"           # Clean corporate UI for NetEng, Help Desk & CBO
+  host: "0.0.0.0"
+  port: 8080
+  storage_timezone: "UTC"         # All arbitration evidence stored strictly in RFC 3339 UTC
+  display_timezone: "America/Los_Angeles"
+
+security:
+  encrypt_secrets_at_rest: true
+  master_key_env: "SLA_PUNK_MASTER_KEY"
+  # Break-glass local admin guarantees login when WAN or Google/Microsoft SSO is unreachable
+  break_glass_admin:
+    enabled: true
+    username_env: "SLA_PUNK_BREAKGLASS_USER"
+    password_hash_env: "SLA_PUNK_BREAKGLASS_PASSWORD_HASH"
+    require_password_rotation_on_first_boot: true
+
+sso:
+  enabled: false                  # Enabled during `sla-punk setup` or Admin -> SSO Wizard
+  active_providers: []            # Options: ["microsoft_entra_id", "google_workspace", "okta"]
+  # Automatically provision SLA monitoring for your SSO provider when configured!
+  auto_monitor_sso_sla:
+    enabled_on_setup: true
+    prompt_admin_for_mrc: true    # Ask for monthly licensing spend / user count to compute $ or service-day credits
+    probe_endpoints:
+      - "oidc_discovery"          # /.well-known/openid-configuration
+      - "jwks_uri"                # Signing key endpoint latency & HTTP 200 check
+      - "token_health"            # Synthetic OAuth2 endpoint reachability
+      - "vendor_status_feed"      # Correlate with Entra / Google Workspace / Okta status feed
+  role_mapping:
+    default_role: "helpdesk"      # neteng | helpdesk | cbo
+    group_claims:
+      neteng: ["SLA-Punk-NetEng", "Network-Admins"]
+      helpdesk: ["SLA-Punk-HelpDesk", "Tier1-Support"]
+      cbo: ["SLA-Punk-CBO", "Finance-Billing"]
+
+scheduler:
+  auto_stagger_offsets: true      # Prevents multiple circuits on one host from colliding
+  min_same_interface_gap_sec: 15  # Minimum quiet window between probes bound to the same NIC
+  exclusive_heavy_probe_lock: true # Never run iperf3 concurrently with latency/jitter probes on same NIC
+  heartbeat_interval_sec: 30      # Detects host reboots/power outages (`probe_offline_gap`)
+  local_canary:
+    enabled: true                 # Check local LAN gateway first; tags CPE/power failures `local_fault_suspected`
+    auto_detect_default_gateway: true
+  default_intervals_by_sla_pct:
+    "100.0": 180                  # 3 min
+    "99.999": 180                 # 3 min
+    "99.99": 300                  # 5 min
+    "99.95": 300                  # 5 min
+    "99.9": 600                   # 10 min
+    "99.0": 900                   # 15 min
+    "best_effort": 900            # 15 min
+
+incident_engine:
+  breach_consecutive_failures_default: 3
+  recovery_consecutive_healthy_probes: 3
+  merge_flapping_window_sec: 900  # Group up/down flaps within 15 min into a single Incident (no email storms)
+  business_calendar:
+    workdays: ["MON", "TUE", "WED", "THU", "FRI"] # Used for 5-business-day deadlines (Cloudflare, Okta)
+    country_holidays: "US"
+
+evidence_and_retention:
+  hash_chain_algorithm: "sha256"  # Links prev_bundle_hash + raw probe stdout + metadata
+  record_ntp_clock_offset: true
+  max_warn_ntp_offset_ms: 250     # Warn NetEng if local clock drifts >250ms (protects arbitration validity)
+  raw_healthy_metrics_retention_days: 90
+  hourly_rollup_retention_days: 730
+  arbitration_bundles_retention_years: 7
+
+notifications:
+  active_transport: "none"        # none | m365_graph | m365_smtp_oauth2 | google_workspace_relay | generic_smtp
+  m365_graph:
+    endpoint: "https://graph.microsoft.com/v1.0"
+    from_mailbox: ""
+  google_workspace_relay:
+    host: "smtp-relay.gmail.com"
+    port: 587                     # 587 (STARTTLS), 465 (Implicit TLS), or 25 (IP-Allowlist only)
+    use_starttls: true
+    auth_mode: "ip_allowlist"     # ip_allowlist | smtp_auth
+  reminders:
+    # Hours before claim deadline expires to remind Help Desk / CBO if claim is not yet submitted
+    claim_deadline_hours_before: [168, 72, 24]
+    # Urgent nag interval (minutes) when `clock_starts_on: ticket_open` and no Carrier Ticket # is logged yet!
+    ticket_open_clock_nag_minutes: 30
+  default_internal_contacts:
+    helpdesk_email: "helpdesk@example.org"
+    neteng_email: "neteng@example.org"
+    business_office_email: "cbo@example.org"

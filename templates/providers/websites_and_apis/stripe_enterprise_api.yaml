@@ -1,0 +1,37 @@
+# Note: Standard self-serve Stripe accounts are `best_effort`; use `contractual` for custom Stripe Enterprise SLAs.
+monitored_service:
+  name: "Stripe Payments REST API"
+  service_category: "api_provider"
+  provider: "Stripe"
+  sla_tier_mode: "best_effort" # Switch to `contractual` if you hold a custom Stripe Enterprise Support SLA
+  service_identifier: "REPLACE-WITH-STRIPE-ACCOUNT-ID"
+  account_number: "REPLACE-WITH-STRIPE-ENTERPRISE-CONTRACT"
+  billing:
+    monthly_recurring_charge: 1500.00
+    currency: "USD"
+    billing_cycle_anchor_day: 1
+  probe_config:
+    target: "https://api.stripe.com/v1/charges"
+    recommended_interval_sec: 300
+    breach_consecutive_failures: 3
+    lightweight_probes: ["http_endpoint", "dns_check", "tls_check"]
+    heavy_probes: []
+    http_config:
+      method: "GET"
+      expected_status_codes: [200, 401]
+      capture_response_headers: ["request-id", "stripe-version"]
+  sla_targets:
+    availability_pct: 99.99
+  credit_rules:
+    clock_starts_on: "outage_start"
+    credit_issuance: "manual_claim"
+    credit_unit: "pct_mrc"
+    claim_window_days: 30
+    monthly_credit_cap_pct: 100
+    credit_tiers: []
+  internal_contacts:
+    helpdesk_email: "helpdesk@example.org"
+    neteng_email: "neteng@example.org"
+    business_office_email: "cbo@example.org"
+  external_contacts:
+    support_portal_url: "https://dashboard.stripe.com/support"

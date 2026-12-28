@@ -1,0 +1,329 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""`sla-punk` CLI (`validate`, `schedule preview`, `probe run`, `setup-sso`, `init-key`, `delete`, `verify-evidence`, `export-evidence`, `daemon start`)."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+
+from pydantic import ValidationError
+
+from sla_punk.auth_and_mail import generate_master_key
+from sla_punk.evidence import (
+    LEGAL_EVIDENTIARY_NOTICE,
+    export_arbitration_zip,
+    verify_evidence_chain,
+)
+from sla_punk.monitor import evaluate_probe_against_sla_targets
+from sla_punk.probes import get_probe_plugin
+from sla_punk.scheduler import compute_staggered_offsets
+from sla_punk.schema import (
+    ContractImportError,
+    MonitoredServiceContract,
+    resolve_system_config,
+    validate_contract_yaml,
+    validate_contracts_yaml_str,
+)
+from sla_punk.setup_wizard import (
+    SsoConnectorSetupInput,
+    SsoProviderType,
+    configure_sso_and_provision_sla,
+)
+from sla_punk.storage import SqliteStorageEngine
+
+
+def _collect_yaml_files(target: Path) -> list[Path]:
+    if target.is_file():
+        return [target]
+    return sorted(target.rglob("*.yaml"))
+
+
+def _cmd_validate(path: Path) -> int:
+    files = _collect_yaml_files(path)
+    if not files:
+        print(f"No YAML contract files found at {path}", file=sys.stderr)
+        return 1
+
+    passed = 0
+    for yaml_path in files:
+        try:
+            contracts = validate_contracts_yaml_str(yaml_path.read_text(encoding="utf-8"))
+            for contract in contracts:
+                print(
+                    f"[OK] {yaml_path.name} -> {contract.name} "
+                    f"({contract.service_category.value}, {contract.sla_tier_mode.value})"
+                )
+            passed += 1
+        except (ContractImportError, ValidationError, ValueError, TypeError) as exc:
+            print(f"[FAIL] {yaml_path.name}:\n{exc}", file=sys.stderr)
+
+    print(f"Validated {passed}/{len(files)} contract YAML files.")
+    return 0 if passed == len(files) else 1
+
+
+def _cmd_schedule_preview(path: Path) -> int:
+    sys_cfg = resolve_system_config()
+    files = _collect_yaml_files(path)
+    contracts: list[MonitoredServiceContract] = [validate_contract_yaml(f) for f in files]
+    slots = compute_staggered_offsets(contracts, min_gap_sec=sys_cfg.scheduler.min_same_interface_gap_sec)
+    for slot in slots:
+        kind = "HEAVY" if slot.is_heavy_probe else "LIGHT"
+        nic = slot.source_binding or "default-route"
+        print(
+            f"[{kind}] {slot.service_name} ({slot.service_id}) | NIC={nic} "
+            f"| interval={slot.interval_sec}s | offset=+{slot.offset_sec}s | probes={list(slot.probes)}"
+        )
+    return 0
+
+
+async def _execute_contract_probes(
+    contract: MonitoredServiceContract,
+    target_override: str | None,
+    db_path: Path,
+    include_heavy: bool = False,
+    plugins_dir: Path | None = None,
+) -> int:
+    db = SqliteStorageEngine(db_path)
+    db.init_schema()
+    db.upsert_contract(contract)
+
+    target = target_override or contract.probe_config.target
+    if not target:
+        print(f"[DRAFT] Contract `{contract.service_identifier}` has no probe target configured.", file=sys.stderr)
+        return 1
+
+    http_opts = contract.probe_config.http_config.model_dump() if contract.probe_config.http_config else {}
+    probe_names = list(contract.probe_config.lightweight_probes)
+    if include_heavy:
+        for hp in contract.probe_config.heavy_probes:
+            if hp not in probe_names:
+                probe_names.append(hp)
+
+    failures = 0
+    for probe_name in probe_names:
+        runner = get_probe_plugin(probe_name, plugins_dir=plugins_dir)
+        res = await runner.execute(
+            target=target,
+            source_binding=contract.probe_config.source_binding,
+            **http_opts,
+        )
+        db.record_probe_result(contract.service_identifier, res)
+        passed_sla, violations = evaluate_probe_against_sla_targets(res, contract)
+        ok = res.succeeded and passed_sla
+        status = "SUCCEEDED" if ok else "FAILED"
+        print(
+            f"[{status}] {contract.name} | probe={probe_name} | target={target} "
+            f"| latency_ms={res.latency_ms} | loss_pct={res.packet_loss_pct} | cmd={res.executed_command}"
+        )
+        if violations:
+            print(f"  -> SLA violations: {'; '.join(violations)}", file=sys.stderr)
+        if not ok:
+            failures += 1
+
+    return 0 if failures == 0 else 2
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="sla-punk",
+        description="SLA PUNK — Service, Circuit, SSO, Website & API SLA Notifier CLI.",
+        epilog=LEGAL_EVIDENTIARY_NOTICE,
+    )
+    parser.add_argument("--version", action="version", version="sla-punk 0.1.0")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_val = sub.add_parser("validate", help="Validate a contract YAML file or directory of presets.")
+    p_val.add_argument("path", type=Path)
+
+    p_sched = sub.add_parser("schedule", help="Preview staggered probe offsets.")
+    sched_sub = p_sched.add_subparsers(dest="schedule_cmd", required=True)
+    p_preview = sched_sub.add_parser("preview", help="Preview staggered NIC offsets for YAML contracts.")
+    p_preview.add_argument("path", type=Path)
+
+    p_probe = sub.add_parser("probe", help="Execute ad-hoc probes against a contract.")
+    probe_sub = p_probe.add_subparsers(dest="probe_cmd", required=True)
+    p_run = probe_sub.add_parser("run", help="Run configured probes once and persist results.")
+    p_run.add_argument("--contract", type=Path, required=True)
+    p_run.add_argument("--target", type=str, default=None)
+    p_run.add_argument("--include-heavy", action="store_true", help="Also execute heavy_probes (e.g., iperf3).")
+    p_run.add_argument("--plugins-dir", type=Path, default=None, help="Directory of custom drop-in .py probes.")
+    p_run.add_argument("--db", type=Path, default=Path("data/slapunk.sqlite3"))
+
+    p_sso = sub.add_parser("setup-sso", help="Configure OIDC SSO and auto-provision SSO SLA monitoring.")
+    p_sso.add_argument("--provider", choices=[p.value for p in SsoProviderType], required=True)
+    p_sso.add_argument("--tenant", required=True, help="Entra Tenant ID, Workspace domain, or Okta org.")
+    p_sso.add_argument("--client-id", required=True)
+    p_sso.add_argument("--client-secret", required=True)
+    p_sso.add_argument("--mrc", type=float, default=None)
+    p_sso.add_argument("--no-auto-sla", action="store_true")
+    p_sso.add_argument("--templates-root", type=Path, default=Path("templates"))
+    p_sso.add_argument("--out-dir", type=Path, default=Path("data/contracts"))
+    p_sso.add_argument("--db", type=Path, default=Path("data/slapunk.sqlite3"))
+
+    sub.add_parser("init-key", help="Generate a new SLA_PUNK_MASTER_KEY for .env.")
+
+    p_del = sub.add_parser("delete", help="Remove a monitored contract by service_identifier.")
+    p_del.add_argument("--service-id", required=True, help="Service / Circuit / Draft identifier to delete.")
+    p_del.add_argument("--db", type=Path, default=Path("data/slapunk.sqlite3"))
+
+    p_ver = sub.add_parser("verify-evidence", help="Cryptographically verify SHA-256 evidence chain.")
+    p_ver.add_argument("--incident-id", required=True)
+    p_ver.add_argument("--db", type=Path, default=Path("data/slapunk.sqlite3"))
+
+    p_exp = sub.add_parser(
+        "export-evidence",
+        help="Export a standalone, offline-verifiable SHA-256 Arbitration ZIP package for an incident.",
+    )
+    p_exp.add_argument("--incident-id", required=True, help="Incident ID (e.g., INC-00001).")
+    p_exp.add_argument("--out-dir", type=Path, default=Path("data/exports"))
+    p_exp.add_argument("--db", type=Path, default=Path("data/slapunk.sqlite3"))
+
+    p_daemon = sub.add_parser("daemon", help="Run SLA PUNK Web UI & background probe daemon.")
+    daemon_sub = p_daemon.add_subparsers(dest="daemon_cmd", required=True)
+    p_dstart = daemon_sub.add_parser("start", help="Start FastAPI Web UI & probe engine.")
+    p_dstart.add_argument("--host", default="0.0.0.0")
+    p_dstart.add_argument("--port", type=int, default=8080)
+    p_dstart.add_argument("--db", type=Path, default=Path("data/slapunk.sqlite3"))
+    p_dstart.add_argument("--templates-root", type=Path, default=Path("templates"))
+    p_dstart.add_argument("--config", type=Path, default=None, help="Path to system config YAML.")
+    p_dstart.add_argument("--reload", action="store_true", help="Auto-reload Web UI on code changes.")
+    p_dstart.add_argument(
+        "--enforce-auth",
+        action="store_true",
+        help="Require OIDC SSO or Break-Glass login (recommended for all production deployments).",
+    )
+    p_dstart.add_argument(
+        "--no-auto-monitor",
+        action="store_true",
+        help="Disable background automatic contract probing loop.",
+    )
+    return parser
+
+
+def run_cli(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(list(argv) if argv is not None else None)
+
+    if args.command == "init-key":
+        print(generate_master_key())
+        return 0
+    if args.command == "delete":
+        db = SqliteStorageEngine(args.db)
+        db.init_schema()
+        if db.delete_contract(args.service_id):
+            print(f"[DELETED] Removed contract `{args.service_id}` from active monitoring.")
+            return 0
+        print(f"[NOT FOUND] No contract with service_identifier `{args.service_id}`.", file=sys.stderr)
+        return 1
+    if args.command == "validate":
+        return _cmd_validate(args.path)
+    if args.command == "schedule" and args.schedule_cmd == "preview":
+        return _cmd_schedule_preview(args.path)
+    if args.command == "probe" and args.probe_cmd == "run":
+        contract = validate_contract_yaml(args.contract)
+        return asyncio.run(
+            _execute_contract_probes(
+                contract=contract,
+                target_override=args.target,
+                db_path=args.db,
+                include_heavy=args.include_heavy,
+                plugins_dir=args.plugins_dir,
+            )
+        )
+    if args.command == "setup-sso":
+        key = os.environ.get("SLA_PUNK_MASTER_KEY") or generate_master_key()
+        db = SqliteStorageEngine(args.db)
+        db.init_schema()
+        out_path = configure_sso_and_provision_sla(
+            setup_input=SsoConnectorSetupInput(
+                provider=SsoProviderType(args.provider),
+                tenant_or_domain=args.tenant,
+                client_id=args.client_id,
+                client_secret=args.client_secret,
+                auto_enable_sso_sla_monitor=not args.no_auto_sla,
+                monthly_identity_spend_usd=args.mrc,
+            ),
+            templates_root=args.templates_root,
+            output_contracts_dir=args.out_dir,
+            storage=db,
+            master_key=key,
+        )
+        print(f"SSO connector `{args.provider}` saved. Auto-SLA contract: {out_path}")
+        return 0
+    if args.command == "verify-evidence":
+        db = SqliteStorageEngine(args.db)
+        db.init_schema()
+        bundles = db.list_evidence_bundles(args.incident_id)
+        if not bundles:
+            print(f"No evidence bundles found for {args.incident_id}", file=sys.stderr)
+            return 1
+        if verify_evidence_chain(bundles):
+            print(f"[VERIFIED] Incident {args.incident_id}: {len(bundles)} SHA-256 chain link(s) intact.")
+            return 0
+        print(f"[TAMPERED] Incident {args.incident_id}: SHA-256 chain verification FAILED!", file=sys.stderr)
+        return 2
+    if args.command == "export-evidence":
+        db = SqliteStorageEngine(args.db)
+        db.init_schema()
+        inc_row = db.get_incident(args.incident_id)
+        if inc_row is None:
+            print(f"Incident `{args.incident_id}` not found.", file=sys.stderr)
+            return 1
+        contract, contract_sha = db.get_incident_contract(args.incident_id)
+        if contract is None:
+            print(f"Contract snapshot for `{args.incident_id}` not found.", file=sys.stderr)
+            return 1
+        bundles = db.list_evidence_bundles(args.incident_id)
+        if not bundles:
+            print(f"No evidence bundles found for `{args.incident_id}`.", file=sys.stderr)
+            return 1
+        audit_events = db.list_incident_audit_events(args.incident_id)
+        try:
+            zip_path = export_arbitration_zip(
+                incident_id=args.incident_id,
+                contract=contract,
+                bundles=bundles,
+                output_dir=args.out_dir,
+                audit_events=audit_events,
+                contract_sha256_override=contract_sha,
+            )
+        except ValueError as exc:
+            print(f"[TAMPERED] {exc}", file=sys.stderr)
+            return 2
+        print(f"[EXPORTED] {zip_path} (SHA-256 chain verified, contract_sha256={contract_sha})")
+        return 0
+    if args.command == "daemon" and args.daemon_cmd == "start":
+        import uvicorn
+
+        enable_mon = not args.no_auto_monitor
+        os.environ["SLA_PUNK_DB_PATH"] = str(args.db)
+        os.environ["SLA_PUNK_ENABLE_AUTO_MONITOR"] = "1" if enable_mon else "0"
+        if args.enforce_auth:
+            os.environ["SLA_PUNK_ENFORCE_AUTH"] = "1"
+        if args.reload:
+            uvicorn.run("sla_punk.webapp:create_app", factory=True, host=args.host, port=args.port, reload=True)
+        else:
+            from sla_punk.webapp import create_app
+
+            app = create_app(
+                db_path=args.db,
+                templates_root=args.templates_root,
+                enforce_auth=args.enforce_auth,
+                enable_background_monitor=enable_mon,
+                system_config_path=args.config,
+            )
+            uvicorn.run(app, host=args.host, port=args.port)
+        return 0
+    return 1
+
+
+def main() -> None:
+    raise SystemExit(run_cli())
+
+
+if __name__ == "__main__":
+    main()

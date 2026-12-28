@@ -1,0 +1,40 @@
+monitored_service:
+  name: "Cloudflare Enterprise CDN / WAF / DNS"
+  service_category: "web_app"
+  provider: "Cloudflare Enterprise"
+  sla_tier_mode: "contractual"
+  service_identifier: "REPLACE-WITH-CLOUDFLARE-ZONE-ID"
+  account_number: "REPLACE-WITH-CLOUDFLARE-ACCOUNT-ID"
+  billing:
+    monthly_recurring_charge: 3000.00
+    currency: "USD"
+    billing_cycle_anchor_day: 1
+  probe_config:
+    target: "https://REPLACE-YOUR-DOMAIN.example.com/cdn-cgi/trace"
+    recommended_interval_sec: 180
+    breach_consecutive_failures: 3
+    lightweight_probes: ["http_endpoint", "dns_check", "tls_check", "mtr", "status_page_feed"]
+    heavy_probes: []
+    http_config:
+      method: "GET"
+      expected_status_codes: [200]
+      capture_response_headers: ["cf-ray", "cf-cache-status"]
+      status_page_feed_url: "https://www.cloudflarestatus.com/history.atom"
+  sla_targets:
+    availability_pct: 100.0
+  credit_rules:
+    clock_starts_on: "outage_start"
+    credit_issuance: "manual_claim"
+    credit_unit: "pct_mrc"
+    initial_notice_business_days: 5 # Must notify intent to claim within 5 business days!
+    claim_window_days: 30           # Formal claim with traceroutes by end of next billing month
+    monthly_credit_cap_pct: 100
+    credit_tiers:
+      - downtime_min: 1
+        credit_value: 10
+  internal_contacts:
+    helpdesk_email: "helpdesk@example.org"
+    neteng_email: "neteng@example.org"
+    business_office_email: "cbo@example.org"
+  external_contacts:
+    support_portal_url: "https://dash.cloudflare.com/?to=/:account/support"

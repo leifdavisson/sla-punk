@@ -1,0 +1,167 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Prometheus `/metrics` Exposition & LibreNMS / Slack / Microsoft Teams / PagerDuty Webhooks."""
+
+from __future__ import annotations
+
+import asyncio
+from enum import StrEnum
+from typing import Any
+
+import httpx
+
+from sla_punk.incidents import ClaimStatus, IncidentRecord
+from sla_punk.schema import MonitoredServiceContract
+from sla_punk.storage import SqliteStorageEngine
+
+
+class WebhookTargetType(StrEnum):
+    SLACK = "slack"
+    MICROSOFT_TEAMS = "microsoft_teams"
+    PAGERDUTY = "pagerduty"
+    LIBRENMS = "librenms"
+
+
+def _escape_prom_label(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+
+def render_prometheus_metrics(storage: SqliteStorageEngine) -> str:
+    """Render OpenMetrics / Prometheus text exposition v0.0.4 for monitored services, probes & credits."""
+    contracts = storage.list_contracts()
+    incidents = storage.list_incidents()
+
+    terminal = {
+        ClaimStatus.CREDIT_CLAIMED.value,
+        ClaimStatus.INVOICE_VERIFIED.value,
+        ClaimStatus.CREDIT_APPROVED.value,
+        ClaimStatus.CLOSED_EXCLUDED.value,
+    }
+    open_incidents = sum(1 for inc in incidents if inc["status"] not in terminal)
+    approved_usd = sum(
+        float(inc["approved_credit_amount"])
+        for inc in incidents
+        if inc.get("approved_credit_amount") is not None
+    )
+
+    lines: list[str] = [
+        "# HELP sla_punk_monitored_services_total Total number of active SLA contracts monitored.",
+        "# TYPE sla_punk_monitored_services_total gauge",
+        f"sla_punk_monitored_services_total {len(contracts)}",
+        "# HELP sla_punk_open_incidents_total Number of open SLA breach incidents awaiting resolution/claim.",
+        "# TYPE sla_punk_open_incidents_total gauge",
+        f"sla_punk_open_incidents_total {open_incidents}",
+        "# HELP sla_punk_approved_credit_usd_total Cumulative approved SLA credits in USD.",
+        "# TYPE sla_punk_approved_credit_usd_total gauge",
+        f"sla_punk_approved_credit_usd_total {approved_usd}",
+        "# HELP sla_punk_probe_success Most recent probe execution status (1=up, 0=down).",
+        "# TYPE sla_punk_probe_success gauge",
+        "# HELP sla_punk_probe_latency_ms Most recent probe latency in milliseconds.",
+        "# TYPE sla_punk_probe_latency_ms gauge",
+    ]
+
+    for contract in contracts:
+        recent = storage.get_recent_probe_results(contract.service_identifier, limit=20)
+        seen_probes: set[str] = set()
+        for res in recent:
+            if res.probe_type in seen_probes:
+                continue
+            seen_probes.add(res.probe_type)
+            labels = (
+                f'probe="{_escape_prom_label(res.probe_type)}",'
+                f'provider="{_escape_prom_label(contract.provider)}",'
+                f'service_id="{_escape_prom_label(contract.service_identifier)}"'
+            )
+            lines.append(f"sla_punk_probe_success{{{labels}}} {1 if res.succeeded else 0}")
+            if res.latency_ms is not None:
+                lines.append(f"sla_punk_probe_latency_ms{{{labels}}} {res.latency_ms}")
+
+    return "\n".join(lines) + "\n"
+
+
+def build_webhook_payload(
+    target_type: WebhookTargetType,
+    contract: MonitoredServiceContract,
+    incident: IncidentRecord,
+    estimated_credit_str: str,
+    routing_key: str | None = None,
+) -> dict[str, Any]:
+    """Serialize an SLA breach into Slack, Microsoft Teams, PagerDuty Events v2, or LibreNMS webhook format."""
+    summary = (
+        f"[SLA PUNK] {contract.name} ({contract.service_identifier}) SLA Breach — "
+        f"Provider: {contract.provider} | Duration: {incident.downtime_minutes:.1f}m | "
+        f"Est. Credit: {estimated_credit_str}"
+    )
+
+    if target_type == WebhookTargetType.SLACK:
+        return {
+            "text": summary,
+            "blocks": [
+                {
+                    "type": "section",
+                    "text": {"type": "mrkdwn", "text": f"*{summary}*\nIncident: `{incident.incident_id}`"},
+                }
+            ],
+        }
+
+    if target_type == WebhookTargetType.MICROSOFT_TEAMS:
+        return {
+            "@type": "MessageCard",
+            "@context": "https://schema.org/extensions",
+            "themeColor": "B91C1C",
+            "summary": summary,
+            "title": f"SLA PUNK Breach — {contract.name}",
+            "text": summary,
+        }
+
+    if target_type == WebhookTargetType.PAGERDUTY:
+        return {
+            "routing_key": routing_key or "",
+            "event_action": "trigger",
+            "dedup_key": incident.incident_id,
+            "payload": {
+                "summary": summary,
+                "source": contract.service_identifier,
+                "severity": "critical",
+                "custom_details": {
+                    "provider": contract.provider,
+                    "estimated_credit": estimated_credit_str,
+                    "started_at_utc": incident.started_at_utc.isoformat(),
+                },
+            },
+        }
+
+    return {
+        "source": "sla-punk",
+        "event": "sla_breach",
+        "incident_id": incident.incident_id,
+        "service_identifier": contract.service_identifier,
+        "service_name": contract.name,
+        "provider": contract.provider,
+        "started_at_utc": incident.started_at_utc.isoformat(),
+        "downtime_minutes": incident.downtime_minutes,
+        "estimated_credit": estimated_credit_str,
+    }
+
+
+async def dispatch_webhook_with_retry(
+    url: str,
+    payload: dict[str, Any],
+    max_attempts: int = 3,
+    base_backoff_sec: float = 0.5,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> bool:
+    """POST webhook JSON with exponential retry backoff on network errors or HTTP 429/5xx."""
+    async with httpx.AsyncClient(transport=transport, timeout=10.0) as client:
+        for attempt in range(max(1, max_attempts)):
+            try:
+                resp = await client.post(url, json=payload)
+                if 200 <= resp.status_code < 300:
+                    return True
+                if resp.status_code not in (429, 500, 502, 503, 504):
+                    return False
+            except httpx.HTTPError:
+                pass
+
+            if attempt + 1 < max_attempts:
+                await asyncio.sleep(base_backoff_sec * (2**attempt))
+    return False

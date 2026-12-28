@@ -1,0 +1,51 @@
+# Universal template for any hosted Website, Vendor Portal, Webhook Receiver, or REST/GraphQL API
+monitored_service:
+  name: "Vendor Hosted Website or REST API"
+  service_category: "web_app" # web_app | api_provider | saas
+  provider: "REPLACE-WITH-VENDOR-NAME"
+  sla_tier_mode: "contractual"
+  service_identifier: "REPLACE-WITH-TENANT-OR-SITE-URL"
+  account_number: "REPLACE-WITH-CONTRACT-NUMBER"
+  billing:
+    monthly_recurring_charge: 500.00
+    currency: "USD"
+    billing_cycle_anchor_day: 1
+  probe_config:
+    target: "https://api.vendor.example/v1/health"
+    recommended_interval_sec: 300
+    breach_consecutive_failures: 3
+    lightweight_probes: ["http_endpoint", "dns_check", "tls_check", "status_page_feed"]
+    heavy_probes: []
+    http_config:
+      method: "GET"
+      expected_status_codes: [200]
+      max_response_time_ms: 2000
+      expected_body_substring: "ok"
+      capture_response_headers: ["x-request-id", "x-correlation-id", "cf-ray"]
+      status_page_feed_url: null
+  sla_targets:
+    availability_pct: 99.9
+    max_latency_ms: 2000
+    max_http_error_rate_pct: 1.0
+  credit_rules:
+    clock_starts_on: "outage_start"
+    credit_issuance: "manual_claim"
+    credit_unit: "pct_mrc"
+    claim_window_days: 30
+    monthly_credit_cap_pct: 100
+    credit_tiers:
+      - uptime_below_pct: 99.9
+        credit_value: 10
+      - uptime_below_pct: 99.0
+        credit_value: 25
+  internal_contacts:
+    helpdesk_email: "helpdesk@example.org"
+    neteng_email: "neteng@example.org"
+    business_office_email: "cbo@example.org"
+  external_contacts:
+    noc_email: "support@vendor.example"
+    noc_phone: null
+    support_portal_url: "https://support.vendor.example"
+    reseller_csp_email: null
+    billing_dispute_email: "billing@vendor.example"
+    account_rep_email: null

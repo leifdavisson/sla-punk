@@ -1,0 +1,56 @@
+# Verified against 21Vianet Online Services SLA (Dec 1, 2026 — Section 1.2 & 2.2 Microsoft 365 / Dynamics / PP)
+# Note: Exchange Online, EOA, and EOP have NO Scheduled Downtime exclusion; Intune caps Scheduled Downtime at 10h/yr.
+# Exchange Online also carries an Average Email Delivery Time SLA (>1m=25%, >4m=50%, >10m=100%; pick 1 SLA per incident).
+monitored_service:
+  name: "21Vianet Microsoft 365 China (Exchange / Teams / SharePoint)"
+  service_category: "saas"
+  provider: "21Vianet (Shanghai Blue Cloud Technology Co., Ltd.)"
+  sla_tier_mode: "contractual"
+  service_identifier: "REPLACE-WITH-21V-M365-TENANT-ID"
+  account_number: "REPLACE-WITH-21V-SUBSCRIPTION-ID"
+  billing:
+    period_type: "calendar_month"
+    monthly_recurring_charge: 4200.00
+    currency: "CNY"
+    billing_cycle_anchor_day: 1
+  probe_config:
+    target: "https://partner.outlook.cn/owa/healthcheck.htm"
+    recommended_interval_sec: 600
+    breach_consecutive_failures: 3
+    lightweight_probes: ["http_endpoint", "dns_check", "tls_check"]
+    heavy_probes: []
+    http_config:
+      method: "GET"
+      expected_status_codes: [200]
+      capture_response_headers: ["request-id", "x-feserver"]
+  sla_targets:
+    availability_pct: 99.9
+  credit_rules:
+    clock_starts_on: "outage_start"
+    credit_issuance: "manual_claim"
+    credit_unit: "pct_mrc_or_service_days"
+    claim_deadline_anchor: "end_of_following_month" # e.g., Feb 15 incident due by March 31
+    claim_window_days: 31
+    monthly_credit_cap_pct: 100
+    required_claim_fields:
+      - "(i) Detailed description of the Incident"
+      - "(ii) Time and duration of downtime (measured in user-minutes)"
+      - "(iii) Affected resource / service names"
+      - "(iv) Number and location(s) of affected users"
+      - "(v) Description of errors that occurred during the incident"
+    credit_tiers:
+      - uptime_below_pct: 99.9
+        credit_value: 25
+      - uptime_below_pct: 99.0
+        credit_value: 50
+      - uptime_below_pct: 95.0
+        credit_value: 100
+  internal_contacts:
+    helpdesk_email: "helpdesk@example.org"
+    neteng_email: "neteng@example.org"
+    business_office_email: "cbo@example.org"
+  external_contacts:
+    support_portal_url: "https://portal.partner.microsoftonline.cn/Support/SupportOverview.aspx"
+    additional_support_portals:
+      dynamics_365_fo_lcs: "https://lcs.dynamics.cn"
+      sla_terms_reference: "https://www.21vbluecloud.com/ostpt/"

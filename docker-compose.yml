@@ -1,0 +1,44 @@
+# SLA PUNK — Docker Compose Stack (Stub)
+# License: GNU AGPLv3 (https://www.gnu.org/licenses/agpl-3.0.en.html)
+
+services:
+  db:
+    image: postgres:19-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-slapunk}
+      POSTGRES_USER: ${POSTGRES_USER:-slapunk}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-slapunk}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  sla-punk:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    # Required for non-root ICMP ping, MTR raw sockets, and SO_BINDTODEVICE (multi-NIC circuits)
+    cap_add:
+      - NET_RAW
+      - NET_ADMIN
+    # Switch to `network_mode: host` when binding probes across multiple physical NICs/VLANs
+    ports:
+      - "${SLA_PUNK_PORT:-8080}:8080"
+    env_file:
+      - .env
+    volumes:
+      - ./config:/app/config:ro
+      - ./templates:/app/templates:ro
+      - evidence_data:/app/data/evidence
+
+volumes:
+  pgdata:
+  evidence_data:

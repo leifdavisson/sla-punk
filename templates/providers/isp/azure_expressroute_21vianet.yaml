@@ -1,0 +1,51 @@
+# Verified against 21Vianet Online Services SLA (Dec 1, 2026 — Section 2.3.31 Azure ExpressRoute)
+# Note: 2+ Site Non-Metro Configuration targets 99.95% (credits apply only if BOTH circuits/sites are down
+# simultaneously causing total loss of ER Gateway connectivity for >30s in a minute).
+# Single Site Configuration targets 99.0% (<99.0% = 10%, <95.0% = 25%).
+monitored_service:
+  name: "21Vianet Azure ExpressRoute Dedicated Circuit (2+ Site)"
+  service_category: "private_circuit"
+  provider: "21Vianet (Shanghai Blue Cloud Technology Co., Ltd.)"
+  sla_tier_mode: "contractual"
+  service_identifier: "REPLACE-WITH-EXPRESSROUTE-SERVICE-KEY"
+  account_number: "REPLACE-WITH-AZURE-CN-SUBSCRIPTION-ID"
+  billing:
+    period_type: "rolling_30d_prior_to_incident"
+    monthly_recurring_charge: 5500.00
+    currency: "CNY"
+    billing_cycle_anchor_day: null
+  probe_config:
+    source_binding: null
+    local_gateway_canary: "192.168.1.1"
+    target: "10.100.0.1" # Private IP of Azure Virtual Network / ExpressRoute Gateway peer
+    recommended_interval_sec: 180
+    breach_consecutive_failures: 2
+    lightweight_probes: ["icmp", "tcp", "mtr"]
+    heavy_probes: ["iperf3"]
+  sla_targets:
+    availability_pct: 99.95
+    min_continuous_outage_minutes: 0.5 # >30 seconds IP connectivity loss within a minute
+  credit_rules:
+    clock_starts_on: "outage_start"
+    credit_issuance: "manual_claim"
+    credit_unit: "pct_mrc_or_service_days"
+    claim_deadline_anchor: "incident_end"
+    claim_window_days: 60
+    monthly_credit_cap_pct: 25
+    required_claim_fields:
+      - "(i) Detailed description of the Incident (confirm simultaneous loss on 2+ Site topology)"
+      - "(ii) Time and duration of downtime"
+      - "(iii) Affected ExpressRoute Circuit & ER Gateway resource names"
+      - "(iv) Number and location(s) of affected users/sites"
+      - "(v) Description of connectivity errors / MTR logs"
+    credit_tiers:
+      - uptime_below_pct: 99.95
+        credit_value: 10
+      - uptime_below_pct: 99.9
+        credit_value: 25
+  internal_contacts:
+    helpdesk_email: "helpdesk@example.org"
+    neteng_email: "neteng@example.org"
+    business_office_email: "cbo@example.org"
+  external_contacts:
+    support_portal_url: "https://support.azure.cn/support/support-azure/"

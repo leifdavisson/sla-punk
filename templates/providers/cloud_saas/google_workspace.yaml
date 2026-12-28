@@ -1,0 +1,45 @@
+monitored_service:
+  name: "Google Workspace Core Apps (Gmail / Drive / Meet)"
+  service_category: "saas"
+  provider: "Google Workspace"
+  sla_tier_mode: "contractual"
+  service_identifier: "REPLACE-WITH-WORKSPACE-DOMAIN"
+  account_number: "REPLACE-WITH-GOOGLE-CUSTOMER-ID"
+  billing:
+    monthly_recurring_charge: 2400.00
+    currency: "USD"
+    billing_cycle_anchor_day: 1
+  probe_config:
+    target: "https://mail.google.com/mail/u/0/"
+    recommended_interval_sec: 600
+    breach_consecutive_failures: 3
+    lightweight_probes: ["http_endpoint", "dns_check", "tls_check", "status_page_feed"]
+    heavy_probes: []
+    http_config:
+      method: "HEAD"
+      expected_status_codes: [200, 301, 302]
+      capture_response_headers: ["date", "server"]
+      status_page_feed_url: "https://www.google.com/appsstatus/dashboard/en/feed.atom"
+  sla_targets:
+    availability_pct: 99.9
+    max_http_error_rate_pct: 5.0
+  credit_rules:
+    clock_starts_on: "outage_start"
+    credit_issuance: "manual_claim"
+    credit_unit: "service_days" # 3 / 7 / 15 service days added
+    claim_window_days: 30
+    monthly_credit_cap_pct: 50
+    credit_tiers:
+      - uptime_below_pct: 99.9
+        credit_value: 3
+      - uptime_below_pct: 99.0
+        credit_value: 7
+      - uptime_below_pct: 95.0
+        credit_value: 15
+  internal_contacts:
+    helpdesk_email: "helpdesk@example.org"
+    neteng_email: "neteng@example.org"
+    business_office_email: "cbo@example.org"
+  external_contacts:
+    support_portal_url: "https://admin.google.com/"
+    reseller_csp_email: null

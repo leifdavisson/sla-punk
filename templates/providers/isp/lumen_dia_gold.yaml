@@ -1,0 +1,49 @@
+monitored_service:
+  name: "Lumen Dedicated Internet Access (Gold)"
+  service_category: "isp_circuit"
+  provider: "Lumen Technologies"
+  sla_tier_mode: "contractual"
+  service_identifier: "REPLACE-WITH-LUMEN-SERVICE-ID"
+  account_number: "REPLACE-WITH-ACCT"
+  billing:
+    monthly_recurring_charge: 1800.00
+    currency: "USD"
+    billing_cycle_anchor_day: 1
+  probe_config:
+    source_binding: null
+    local_gateway_canary: "192.168.1.1"
+    target: "4.2.2.2"
+    recommended_interval_sec: 300
+    breach_consecutive_failures: 3
+    lightweight_probes: ["icmp", "tcp", "mtr"]
+    heavy_probes: []
+  sla_targets:
+    availability_pct: 99.99
+    max_latency_ms: 45
+    max_packet_loss_pct: 0.1
+    mttr_hours: 4
+  credit_rules:
+    clock_starts_on: "outage_start"
+    credit_issuance: "manual_claim"
+    credit_unit: "pct_mrc"
+    ticket_open_deadline_hours: 24
+    initial_notice_business_days: null
+    claim_window_days: 30
+    monthly_credit_cap_pct: 100
+    credit_tiers:
+      - downtime_min: 5
+        downtime_max: 240
+        credit_value: 10
+      - downtime_min: 241
+        credit_value: 25
+  internal_contacts:
+    helpdesk_email: "helpdesk@example.org"
+    neteng_email: "neteng@example.org"
+    business_office_email: "cbo@example.org"
+  external_contacts:
+    noc_email: null
+    noc_phone: "877-453-8353"
+    support_portal_url: "https://controlcenter.lumen.com/"
+    reseller_csp_email: null
+    billing_dispute_email: null
+    account_rep_email: null

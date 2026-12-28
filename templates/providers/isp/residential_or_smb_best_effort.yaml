@@ -1,0 +1,39 @@
+monitored_service:
+  name: "Residential or Standard SMB Broadband (Best-Effort)"
+  service_category: "isp_circuit"
+  provider: "Generic Broadband (Spectrum Coax / AT&T Fiber / Fios / Xfinity / Starlink Residential)"
+  sla_tier_mode: "best_effort" # Alerts Help Desk on outage; suppresses contractual credit claim workflow
+  service_identifier: "REPLACE-WITH-MODEM-OR-SITE-ID"
+  account_number: "REPLACE-WITH-ACCT"
+  billing:
+    monthly_recurring_charge: 129.99
+    currency: "USD"
+    billing_cycle_anchor_day: 1
+  probe_config:
+    source_binding: null
+    local_gateway_canary: "192.168.1.1"
+    target: "1.1.1.1"
+    recommended_interval_sec: 900
+    breach_consecutive_failures: 3
+    lightweight_probes: ["icmp", "tcp", "mtr"]
+    heavy_probes: []
+  sla_targets:
+    availability_pct: null
+  credit_rules:
+    clock_starts_on: "outage_start"
+    credit_issuance: "manual_claim"
+    credit_unit: "pct_mrc"
+    claim_window_days: null
+    monthly_credit_cap_pct: 0
+    credit_tiers: []
+  internal_contacts:
+    helpdesk_email: "helpdesk@example.org"
+    neteng_email: "neteng@example.org"
+    business_office_email: "cbo@example.org"
+  external_contacts:
+    noc_email: null
+    noc_phone: null
+    support_portal_url: null
+    reseller_csp_email: null
+    billing_dispute_email: null
+    account_rep_email: null

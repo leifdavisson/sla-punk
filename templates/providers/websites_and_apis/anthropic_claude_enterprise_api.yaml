@@ -1,0 +1,38 @@
+# Note: Standard self-serve API keys are `best_effort`; switch to `contractual` for custom Enterprise MSA SLAs.
+monitored_service:
+  name: "Anthropic Claude API"
+  service_category: "api_provider"
+  provider: "Anthropic"
+  sla_tier_mode: "best_effort" # Switch to `contractual` if covered by an Anthropic Enterprise / Provisioned Throughput SLA
+  service_identifier: "REPLACE-WITH-ANTHROPIC-ORG-ID"
+  account_number: "REPLACE-WITH-BILLING-ID"
+  billing:
+    monthly_recurring_charge: 2000.00
+    currency: "USD"
+    billing_cycle_anchor_day: 1
+  probe_config:
+    target: "https://api.anthropic.com/v1/models"
+    recommended_interval_sec: 600
+    breach_consecutive_failures: 3
+    lightweight_probes: ["http_endpoint", "dns_check", "tls_check", "status_page_feed"]
+    heavy_probes: []
+    http_config:
+      method: "GET"
+      expected_status_codes: [200, 401]
+      capture_response_headers: ["request-id", "cf-ray"]
+      status_page_feed_url: "https://status.anthropic.com/history.atom"
+  sla_targets:
+    availability_pct: 99.9
+  credit_rules:
+    clock_starts_on: "outage_start"
+    credit_issuance: "manual_claim"
+    credit_unit: "pct_mrc"
+    claim_window_days: 30
+    monthly_credit_cap_pct: 25
+    credit_tiers: []
+  internal_contacts:
+    helpdesk_email: "helpdesk@example.org"
+    neteng_email: "neteng@example.org"
+    business_office_email: "cbo@example.org"
+  external_contacts:
+    support_portal_url: "https://console.anthropic.com/"

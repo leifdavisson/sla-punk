@@ -1,0 +1,173 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  verify-and-build-dist:
+    name: Verify Changelog, Tests, Man Page & Build Artifacts
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install system tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends iputils-ping mtr-tiny iperf3 groff-base
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: "pip"
+
+      - name: Install build & test dependencies
+        run: |
+          python -m pip install --upgrade pip build
+          python -m pip install -e ".[dev]"
+
+      - name: Run full release verification gate
+        run: |
+          ruff check src tests
+          pytest -v
+          sla-punk validate templates/providers
+          bash -n scripts/deploy-iperf3-receiver.sh
+          groff -man -Tutf8 -ww man/sla-punk.1 > /dev/null
+
+      - name: Extract matching CHANGELOG.md section & build signed checksums
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          python3 - "$VERSION" <<'PY'
+          import pathlib, re, sys
+          ver = sys.argv[1]
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          pattern = rf"^## \[{re.escape(ver)}\][^\n]*\n(.*?)(?=^## \[|\Z)"
+          m = re.search(pattern, text, flags=re.MULTILINE | re.DOTALL)
+          if not m:
+              raise SystemExit(f"ERROR: CHANGELOG.md has no section `## [{ver}]` for tag v{ver}!")
+          notes = m.group(1).strip()
+          pathlib.Path("RELEASE_NOTES.md").write_text(notes + "\n", encoding="utf-8")
+          print(f"Extracted {len(notes)} bytes of release notes for v{ver}.")
+          PY
+          python -m build
+          mkdir -p release_bundle
+          cp dist/* man/sla-punk.1 scripts/deploy-iperf3-receiver.sh LICENSE RELEASE_NOTES.md release_bundle/
+          (cd release_bundle && sha256sum * > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+
+      - name: Upload release bundle artifact
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: sla-punk-release-bundle
+          path: release_bundle/
+          if-no-files-found: error
+
+  publish-ghcr:
+    name: Build & Push GHCR Container Image
+    needs: verify-and-build-dist
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract OCI Docker metadata & SemVer tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
+
+      - name: Build and push container image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  publish-github-release:
+    name: Publish GitHub Release & Checksums
+    needs: [verify-and-build-dist, publish-ghcr]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified release bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: sla-punk-release-bundle
+          path: release_bundle/
+
+      - name: Create GitHub Release from CHANGELOG.md
+        uses: softprops/action-gh-release@v2
+        with:
+          body_path: release_bundle/RELEASE_NOTES.md
+          files: |
+            release_bundle/*.whl
+            release_bundle/*.tar.gz
+            release_bundle/sla-punk.1
+            release_bundle/deploy-iperf3-receiver.sh
+            release_bundle/SHA256SUMS.txt
+          fail_on_unmatched_files: true
+
+  deploy-pages:
+    name: Deploy Punk Zine Documentation to GitHub Pages
+    needs: verify-and-build-dist
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload docs/ artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
