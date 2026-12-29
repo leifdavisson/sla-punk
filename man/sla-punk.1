@@ -84,6 +84,28 @@ sla\-punk \- contract\-driven circuit, cloud, SSO, website, and API SLA complian
 .RI { list | add | delete | import\-ics | prune }
 .RI [ options ]
 .br
+.B sla\-punk ingest\-logs
+.B \-\-contract
+.I yaml_file
+.B \-\-file
+.I access_log.jsonl
+.RB [ \-\-interval\-minutes
+.IR 5 ]
+.RB [ \-\-db
+.IR sqlite_file ]
+.br
+.B sla\-punk agent probe
+.B \-\-hub
+.I https://hub.example.org
+.B \-\-vantage\-id
+.I spoke_id
+.B \-\-asn
+.I AS_number
+.B \-\-contract
+.I yaml_file
+.RB [ \-\-target
+.IR host_or_url ]
+.br
 .B sla\-punk daemon start
 .RB [ \-\-host
 .IR addr ]
@@ -129,15 +151,17 @@ slot classification, and assigned probe plugins) for one or more YAML contracts 
 .TP
 .B probe run
 Execute configured Stage 1/2 lightweight probes
-.RI ( icmp ", " tcp ", " mtr ", " http_endpoint ", " dns_check ", " tls_check ", " status_page_feed )
+.RI ( icmp ", " tcp ", " udp_dataplane ", " mtr ", " ecmp_trace ", " http_endpoint ", " dns_check ", " tls_check ", " status_page_feed )
 once against
 .B \-\-contract
-and persist the resulting telemetry and exact executed command string to SQLite.
+and persist the resulting telemetry and exact executed command string to SQLite/PostgreSQL.
 Pass
 .B \-\-include\-heavy
 to also run bandwidth\-capped
 .B iperf3
-throughput/jitter checks,
+or Microsoft
+.B ethr
+throughput/latency checks,
 .B \-\-target
 to override the contract endpoint for staging verification, and
 .B \-\-plugins\-dir
@@ -235,6 +259,30 @@ blocks), and
 .BR "maintenance prune \-\-retention\-days " "\fI90\fR"
 (aggregates old raw pings into hourly rollups while preserving 7\-year arbitration evidence).
 .TP
+.B ingest\-logs
+Evaluate passive production reverse\-proxy or API gateway JSONL access logs in fixed
+.B \-\-interval\-minutes
+windows (default 5 minutes) against
+.IR sla_targets.max_http_error_rate_pct .
+Whenever a window's production
+.B 5xx
+error rate exceeds the contractual ceiling, opens an incident and freezes an Ed25519\-signed evidence bundle
+.RI ( provenance=passive_production_access_log )
+preserving verbatim
+.IR cf\-ray ,
+.IR x\-request\-id ,
+and
+.I x\-served\-by
+trace IDs, exiting with status
+.BR 2 .
+.TP
+.B agent probe
+Execute routine contract probes from a remote branch, colocation cage, or cloud VPC spoke and push an HMAC\-SHA256 signed telemetry report
+.RI ( X\-SLA\-Punk\-Signature )
+to a central SLA PUNK hub
+.RI ( /api/v1/vantage/report )
+for multi\-ASN quorum corroboration.
+.TP
 .B daemon start
 Launch the FastAPI Operations & Credit Recovery Web UI alongside the two\-stage background
 .B AutomaticSlaMonitor
@@ -256,6 +304,28 @@ during local template development.
 Optional PEM\-encoded RFC 8032 Ed25519 private key used to sign every frozen
 .I chain_sha256
 digest (falls back to a deterministic Ed25519 key derived from
+.BR SLA_PUNK_MASTER_KEY ).
+.TP
+.B SLA_PUNK_TSA_URL
+Optional RFC 3161 Time\-Stamp Authority endpoint URL (e.g., FreeTSA or DigiCert). When configured,
+.B sla\-punk
+requests an ASN.1 DER
+.I .tsr
+countersignature over every frozen
+.I chain_sha256
+digest and bundles
+.I timestamps/<BUNDLE_ID>.tsq
+and
+.I .tsr
+into exported Arbitration ZIP archives for offline verification via
+.BR "openssl ts \-verify" .
+.TP
+.B SLA_PUNK_AGENT_SHARED_KEY
+Optional shared HMAC secret used by
+.B sla\-punk agent probe
+spokes and the central
+.I /api/v1/vantage/report
+endpoint (falls back to
 .BR SLA_PUNK_MASTER_KEY ).
 .TP
 .B SLA_PUNK_DB_PATH
@@ -422,4 +492,5 @@ Licensed under the
 .BR iperf3 (1),
 .BR chronyc (1),
 .BR timedatectl (1),
+.BR openssl\-ts (1),
 .BR sha256sum (1)

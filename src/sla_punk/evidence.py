@@ -8,6 +8,7 @@ import ctypes
 import ctypes.util
 import hashlib
 import json
+import secrets
 import shutil
 import socket
 import subprocess
@@ -18,6 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import httpx
 import yaml
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
@@ -279,6 +281,75 @@ def verify_chain_digest_ed25519(chain_sha256: str, signature_b64url: str, public
         return False
 
 
+_SHA256_OID_DER = b"\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x01"
+
+
+def _der_encode_length(length: int) -> bytes:
+    if length < 0x80:
+        return bytes([length])
+    len_bytes = length.to_bytes((length.bit_length() + 7) // 8, "big")
+    return bytes([0x80 | len(len_bytes)]) + len_bytes
+
+
+def _der_tlv(tag: int, content: bytes) -> bytes:
+    return bytes([tag]) + _der_encode_length(len(content)) + content
+
+
+def _der_nonneg_integer(value: int) -> bytes:
+    if value < 0:
+        raise ValueError("ASN.1 DER non-negative integer must be >= 0.")
+    raw = b"\x00" if value == 0 else value.to_bytes((value.bit_length() + 7) // 8, "big")
+    if raw[0] & 0x80:
+        raw = b"\x00" + raw
+    return _der_tlv(0x02, raw)
+
+
+def build_rfc3161_timestamp_query(digest_hex: str, nonce: int | None = None) -> bytes:
+    """Build an ASN.1 DER RFC 3161 `TimeStampReq` (`sha256`, `certReq=TRUE`) without external shelling."""
+    digest_bytes = bytes.fromhex(digest_hex.strip())
+    if len(digest_bytes) != 32:
+        raise ValueError(f"RFC 3161 SHA-256 MessageImprint requires a 32-byte digest (got {len(digest_bytes)}).")
+
+    resolved_nonce = (secrets.randbits(63) or 1) if nonce is None else int(nonce)
+    alg_id = _der_tlv(0x30, _SHA256_OID_DER + b"\x05\x00")
+    message_imprint = _der_tlv(0x30, alg_id + _der_tlv(0x04, digest_bytes))
+    cert_req_true = b"\x01\x01\xff"
+    body = _der_nonneg_integer(1) + message_imprint + _der_nonneg_integer(resolved_nonce) + cert_req_true
+    return _der_tlv(0x30, body)
+
+
+async def request_rfc3161_timestamp_token(
+    chain_sha256: str,
+    tsa_url: str,
+    nonce: int | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+    timeout_sec: float = 10.0,
+) -> tuple[str, str]:
+    """Request an RFC 3161 `.tsr` Time-Stamp Token from a Time-Stamp Authority, returning `(tsq_b64, tsr_b64)`."""
+    tsq_der = build_rfc3161_timestamp_query(chain_sha256, nonce=nonce)
+    digest_bytes = bytes.fromhex(chain_sha256.strip())
+
+    async with httpx.AsyncClient(transport=transport, timeout=timeout_sec) as client:
+        resp = await client.post(
+            tsa_url,
+            content=tsq_der,
+            headers={
+                "Content-Type": "application/timestamp-query",
+                "Accept": "application/timestamp-reply",
+            },
+        )
+    if resp.status_code != 200:
+        raise ValueError(f"RFC 3161 TSA {tsa_url} returned HTTP {resp.status_code}.")
+    tsr_der = resp.content
+    if len(tsr_der) < 32 or tsr_der[0] != 0x30 or digest_bytes not in tsr_der:
+        raise ValueError("RFC 3161 TSA response is malformed or does not contain the requested SHA-256 imprint.")
+
+    return (
+        base64.b64encode(tsq_der).decode("ascii"),
+        base64.b64encode(tsr_der).decode("ascii"),
+    )
+
+
 def compute_contract_sha256(contract: MonitoredServiceContract) -> str:
     """Compute canonical SHA-256 digest of a `MonitoredServiceContract` snapshot."""
     canonical = json.dumps(
@@ -313,6 +384,8 @@ class ArbitrationEvidenceBundle:
     contract_sha256: str = ""
     signature_ed25519: str = ""
     public_key_ed25519: str = ""
+    rfc3161_tsq_b64: str = ""
+    rfc3161_tsr_b64: str = ""
 
 
 def _compute_hashes(
@@ -368,8 +441,10 @@ def freeze_evidence_bundle(
     vantage_host: str = "",
     contract_sha256: str = "",
     signing_private_key_pem: str | None = None,
+    rfc3161_tsq_b64: str = "",
+    rfc3161_tsr_b64: str = "",
 ) -> ArbitrationEvidenceBundle:
-    """Create an immutable SHA-256 hash-chained (and optionally Ed25519-signed) arbitration evidence bundle."""
+    """Create an immutable SHA-256 hash-chained (and optionally Ed25519/RFC3161-signed) evidence bundle."""
     ts_iso = (created_at_utc or datetime.now(UTC)).isoformat()
     logs_tuple = tuple(raw_logs)
     norm_offset = _normalize_offset_ms(ntp_clock_offset_ms)
@@ -405,6 +480,8 @@ def freeze_evidence_bundle(
         contract_sha256=contract_sha256,
         signature_ed25519=sig_b64,
         public_key_ed25519=pub_pem,
+        rfc3161_tsq_b64=rfc3161_tsq_b64,
+        rfc3161_tsr_b64=rfc3161_tsr_b64,
     )
 
 
@@ -551,6 +628,10 @@ def export_arbitration_zip(
     for b in bundles:
         log_body = "\n---\n".join(b.raw_logs) + "\n"
         files_map[f"logs/{b.bundle_id}.log"] = log_body.encode("utf-8")
+        if b.rfc3161_tsq_b64:
+            files_map[f"timestamps/{b.bundle_id}.tsq"] = base64.b64decode(b.rfc3161_tsq_b64.encode("ascii"))
+        if b.rfc3161_tsr_b64:
+            files_map[f"timestamps/{b.bundle_id}.tsr"] = base64.b64decode(b.rfc3161_tsr_b64.encode("ascii"))
 
     files_map["FRE_902_13_14_CERTIFICATION.txt"] = _build_fre_902_certification_text(
         incident_id=incident_id,
@@ -563,6 +644,7 @@ def export_arbitration_zip(
     provenances = sorted({b.provenance for b in bundles if b.provenance}) or ["automated_probe"]
     ntp_sources = sorted({b.ntp_sync_status for b in bundles if b.ntp_sync_status}) or ["unverified"]
     signed_count = sum(1 for b in bundles if b.signature_ed25519)
+    tsa_count = sum(1 for b in bundles if b.rfc3161_tsr_b64)
 
     files_map["VERIFY.md"] = (
         f"# SLA PUNK Arbitration Evidence Package — `{incident_id}`\n\n"
@@ -575,13 +657,15 @@ def export_arbitration_zip(
         f"- **Telemetry Provenance:** `{', '.join(provenances)}`\n"
         f"- **NTP Clock Sync Source(s):** `{', '.join(ntp_sources)}`\n"
         f"- **Chain Integrity:** Verified ({len(bundles)} SHA-256 linked bundles, "
-        f"{signed_count} Ed25519-signed, "
+        f"{signed_count} Ed25519-signed, {tsa_count} RFC 3161 TSA-countersigned, "
         f"{len(audit_events or [])} append-only claim audit event(s))\n"
         "- **FRE 902(13)/(14) Draft Certificate:** `FRE_902_13_14_CERTIFICATION.txt`\n\n"
         "## Standalone Cryptographic Verification\n"
         "Run the standard POSIX checksum verifier inside this extracted folder:\n\n"
         "```bash\n"
         "sha256sum -c sha256sums.txt\n"
+        "# When RFC 3161 TSA tokens are present in timestamps/:\n"
+        "openssl ts -verify -in timestamps/<BUNDLE_ID>.tsr -queryfile timestamps/<BUNDLE_ID>.tsq -CAfile <tsa_ca.pem>\n"
         "```\n\n"
         "## Evidentiary & Legal Notice\n"
         f"> {LEGAL_EVIDENTIARY_NOTICE}\n"

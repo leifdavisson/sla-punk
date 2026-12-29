@@ -5,11 +5,15 @@ from __future__ import annotations
 
 import asyncio
 import html
+import ipaddress
+import json
 import os
 import time
 import uuid
+from collections import defaultdict
 from collections.abc import Callable
-from datetime import UTC, datetime
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -22,6 +26,7 @@ from sla_punk.evidence import (
     derive_ed25519_private_key_pem_from_master_key,
     freeze_evidence_bundle,
     read_local_ntp_status,
+    request_rfc3161_timestamp_token,
 )
 from sla_punk.exporters import (
     WebhookTargetType,
@@ -52,11 +57,12 @@ from sla_punk.scheduler import (
     OutageCause,
     classify_outage_cause,
     compute_staggered_offsets,
+    detect_linux_default_gateway,
     is_in_maintenance_window,
 )
 from sla_punk.schema import MonitoredServiceContract, ServiceCategory
 
-_STAGE2_PROBES = {"mtr", "status_page_feed"}
+_STAGE2_PROBES = {"mtr", "ecmp_trace", "status_page_feed"}
 _CIRCUIT_CATEGORIES = {ServiceCategory.ISP_CIRCUIT, ServiceCategory.PRIVATE_CIRCUIT}
 
 
@@ -169,6 +175,185 @@ def evaluate_rolling_http_error_rate(
     return True, rate_pct, None
 
 
+@dataclass(frozen=True, slots=True)
+class MultiVantageQuorum:
+    corroborated: bool
+    verdict: str
+    failing_asns: tuple[str, ...]
+    healthy_asns: tuple[str, ...]
+    summary_line: str
+
+
+def evaluate_multi_vantage_quorum(
+    local_failed: bool,
+    recent_spoke_reports: list[dict[str, Any]],
+    min_quorum: int = 2,
+) -> MultiVantageQuorum:
+    """Correlate local probe state against independent ASN/cloud spoke reports (`BKL-06`)."""
+    if not recent_spoke_reports:
+        verdict = "single_vantage_uncorroborated" if local_failed else "healthy"
+        return MultiVantageQuorum(
+            corroborated=False,
+            verdict=verdict,
+            failing_asns=(),
+            healthy_asns=(),
+            summary_line=f"verdict={verdict} (no recent remote spoke telemetry)",
+        )
+
+    latest_by_vantage: dict[str, dict[str, Any]] = {}
+    for rep in recent_spoke_reports:
+        vid = str(rep.get("vantage_id") or "spoke")
+        if vid not in latest_by_vantage:
+            latest_by_vantage[vid] = rep
+
+    failing_spokes = [r for r in latest_by_vantage.values() if not bool(r.get("succeeded"))]
+    healthy_spokes = [r for r in latest_by_vantage.values() if bool(r.get("succeeded"))]
+    failing_asns = tuple(sorted({str(r.get("asn_or_network") or "unknown-asn") for r in failing_spokes}))
+    healthy_asns = tuple(sorted({str(r.get("asn_or_network") or "unknown-asn") for r in healthy_spokes}))
+    total_failing = (1 if local_failed else 0) + len(failing_spokes)
+
+    if local_failed and total_failing >= max(1, min_quorum):
+        verdict = "multi_vantage_corroborated_breach"
+        corroborated = True
+    elif local_failed and healthy_spokes and not failing_spokes:
+        verdict = "local_tail_isolated_spoke_healthy"
+        corroborated = False
+    else:
+        verdict = "partial_vantage_divergence"
+        corroborated = False
+
+    spoke_ids = sorted(latest_by_vantage)
+    summary = (
+        f"verdict={verdict} corroborated={corroborated} "
+        f"failing_asns={list(failing_asns)} healthy_asns={list(healthy_asns)} spokes={spoke_ids}"
+    )
+    return MultiVantageQuorum(
+        corroborated=corroborated,
+        verdict=verdict,
+        failing_asns=failing_asns,
+        healthy_asns=healthy_asns,
+        summary_line=summary,
+    )
+
+
+def ingest_http_access_log_jsonl(
+    jsonl_text: str,
+    contract: MonitoredServiceContract,
+    storage: Any,
+    master_key: str,
+    interval_minutes: int = 5,
+) -> dict[str, int]:
+    """Evaluate passive production HTTP access-log JSONL in `interval_minutes` windows (`BKL-14`)."""
+    window_sec = max(1, int(interval_minutes)) * 60
+    buckets: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    total_requests = 0
+    total_5xx = 0
+
+    for raw_line in jsonl_text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        entry = json.loads(stripped)
+        if not isinstance(entry, dict):
+            continue
+        raw_ts = str(entry.get("timestamp") or entry.get("ts") or entry.get("time") or "")
+        dt = datetime.fromisoformat(raw_ts.replace("Z", "+00:00") if raw_ts.endswith("Z") else raw_ts)
+        dt_utc = dt.astimezone(UTC) if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+        status = int(entry.get("status") or entry.get("http_status") or entry.get("code") or 200)
+
+        total_requests += 1
+        if 500 <= status <= 599:
+            total_5xx += 1
+        bucket_epoch = (int(dt_utc.timestamp()) // window_sec) * window_sec
+        buckets[bucket_epoch].append({**entry, "_status": status, "_ts": dt_utc.isoformat()})
+
+    max_err_pct = (
+        contract.sla_targets.max_http_error_rate_pct
+        if contract.sla_targets.max_http_error_rate_pct is not None
+        else 0.0
+    )
+    signing_pem = (
+        os.environ.get("SLA_PUNK_EVIDENCE_PRIVATE_KEY", "").strip()
+        or derive_ed25519_private_key_pem_from_master_key(master_key)
+    )
+    ntp = read_local_ntp_status()
+    breached_windows = 0
+
+    for bucket_epoch in sorted(buckets):
+        items = buckets[bucket_epoch]
+        win_total = len(items)
+        win_5xx_items = [it for it in items if 500 <= int(it["_status"]) <= 599]
+        win_5xx = len(win_5xx_items)
+        err_rate_pct = (win_5xx / win_total) * 100.0 if win_total > 0 else 0.0
+        if win_5xx == 0 or err_rate_pct <= max_err_pct:
+            continue
+
+        breached_windows += 1
+        b_start = datetime.fromtimestamp(bucket_epoch, tz=UTC)
+        b_end = b_start + timedelta(seconds=window_sec)
+        inc_id = f"INC-LOG-{uuid.uuid4().hex[:8].upper()}"
+        inc = IncidentRecord(
+            incident_id=inc_id,
+            service_id=contract.service_identifier,
+            started_at_utc=b_start,
+            last_failure_utc=b_end,
+            resolved_at_utc=b_end,
+        )
+        storage.upsert_incident(
+            inc,
+            now_utc=b_end,
+            contract=contract,
+            auth_method="passive_access_log",
+            event_note=(
+                f"Passive production access-log 5xx SLA breach: {win_5xx}/{win_total} "
+                f"({err_rate_pct:.2f}% > {max_err_pct:g}%)"
+            ),
+        )
+
+        sample_traces: list[str] = []
+        for sample in win_5xx_items[:25]:
+            trace_tokens = [
+                f"{k}={sample[k]}"
+                for k in ("cf_ray", "cf-ray", "x_request_id", "x-request-id", "x_served_by", "x-served-by")
+                if sample.get(k)
+            ]
+            sample_traces.append(
+                f"{sample['_ts']} {sample.get('method', 'HTTP')} {sample.get('path', '/')} "
+                f"-> HTTP {sample['_status']} ({', '.join(trace_tokens) or 'no-trace-header'})"
+            )
+
+        raw_logs = [
+            (
+                f"[Passive Production Access-Log Window {b_start.isoformat()} -> {b_end.isoformat()}] "
+                f"{win_5xx}/{win_total} production requests ({err_rate_pct:.2f}%) returned HTTP 5xx, "
+                f"exceeding contractual SLA ceiling {max_err_pct:g}%."
+            ),
+            *sample_traces,
+        ]
+        prev_hash = storage.get_latest_evidence_hash(inc_id)
+        bundle = freeze_evidence_bundle(
+            bundle_id=f"EV-{uuid.uuid4().hex[:8].upper()}",
+            incident_id=inc_id,
+            raw_logs=raw_logs,
+            prev_hash=prev_hash,
+            created_at_utc=b_end,
+            ntp_clock_offset_ms=ntp.offset_ms if ntp.offset_ms is not None else 0.0,
+            ntp_sync_status=ntp.source if ntp.synchronized else f"unsynced:{ntp.source}",
+            provenance="passive_production_access_log",
+            vantage_host=current_vantage_hostname(),
+            contract_sha256=compute_contract_sha256(contract),
+            signing_private_key_pem=signing_pem,
+        )
+        storage.append_evidence_bundle(bundle)
+
+    return {
+        "total_requests": total_requests,
+        "error_5xx_requests": total_5xx,
+        "windows_evaluated": len(buckets),
+        "breached_windows": breached_windows,
+    }
+
+
 class AutomaticSlaMonitor:
     """Continuously executes contract-driven staggered probes, Stage 2 proof escalation, and alerts."""
 
@@ -184,6 +369,8 @@ class AutomaticSlaMonitor:
         max_warn_ntp_offset_ms: float = 250.0,
         min_same_interface_gap_sec: int = 15,
         raw_retention_days: int = 90,
+        tsa_url: str | None = None,
+        auto_detect_gateway_canary: bool = False,
     ) -> None:
         self.storage = storage
         self.master_key = master_key
@@ -195,6 +382,8 @@ class AutomaticSlaMonitor:
         self.max_warn_ntp_offset_ms = max_warn_ntp_offset_ms
         self.min_same_interface_gap_sec = min_same_interface_gap_sec
         self.raw_retention_days = raw_retention_days
+        self.tsa_url = (tsa_url or os.environ.get("SLA_PUNK_TSA_URL", "")).strip() or None
+        self.auto_detect_gateway_canary = auto_detect_gateway_canary
         self._nic_locks = NicProbeLockRegistry()
         self._trackers: dict[str, IncidentTracker] = {}
         self._staged_logs: dict[str, list[str]] = {}
@@ -375,7 +564,7 @@ class AutomaticSlaMonitor:
             return env_pem
         return derive_ed25519_private_key_pem_from_master_key(self.master_key)
 
-    def _freeze_and_store_incident_bundle(
+    async def _freeze_and_store_incident_bundle(
         self,
         contract: MonitoredServiceContract,
         inc: IncidentRecord,
@@ -388,19 +577,50 @@ class AutomaticSlaMonitor:
             enriched_logs.append(f"[{ts.isoformat()}] NTP Clock Warning: {ntp.warning}")
 
         prev_hash = self.storage.get_latest_evidence_hash(inc.incident_id)
+        bid = f"EV-{uuid.uuid4().hex[:8].upper()}"
+        ntp_offset = ntp.offset_ms if ntp.offset_ms is not None else 0.0
+        ntp_status = ntp.source if ntp.synchronized else f"unsynced:{ntp.source}"
+        vantage = current_vantage_hostname()
+        c_sha = compute_contract_sha256(contract)
+        sig_key = self._resolve_signing_key_pem()
+
         bundle = freeze_evidence_bundle(
-            bundle_id=f"EV-{uuid.uuid4().hex[:8].upper()}",
+            bundle_id=bid,
             incident_id=inc.incident_id,
             raw_logs=enriched_logs,
             prev_hash=prev_hash,
             created_at_utc=ts,
-            ntp_clock_offset_ms=ntp.offset_ms if ntp.offset_ms is not None else 0.0,
-            ntp_sync_status=ntp.source if ntp.synchronized else f"unsynced:{ntp.source}",
+            ntp_clock_offset_ms=ntp_offset,
+            ntp_sync_status=ntp_status,
             provenance="automated_probe",
-            vantage_host=current_vantage_hostname(),
-            contract_sha256=compute_contract_sha256(contract),
-            signing_private_key_pem=self._resolve_signing_key_pem(),
+            vantage_host=vantage,
+            contract_sha256=c_sha,
+            signing_private_key_pem=sig_key,
         )
+        if self.tsa_url:
+            try:
+                tsq_b64, tsr_b64 = await request_rfc3161_timestamp_token(
+                    chain_sha256=bundle.chain_sha256,
+                    tsa_url=self.tsa_url,
+                    transport=self._http_transport,
+                )
+                bundle = freeze_evidence_bundle(
+                    bundle_id=bid,
+                    incident_id=inc.incident_id,
+                    raw_logs=enriched_logs,
+                    prev_hash=prev_hash,
+                    created_at_utc=ts,
+                    ntp_clock_offset_ms=ntp_offset,
+                    ntp_sync_status=ntp_status,
+                    provenance="automated_probe",
+                    vantage_host=vantage,
+                    contract_sha256=c_sha,
+                    signing_private_key_pem=sig_key,
+                    rfc3161_tsq_b64=tsq_b64,
+                    rfc3161_tsr_b64=tsr_b64,
+                )
+            except (httpx.HTTPError, ValueError):
+                pass
         self.storage.append_evidence_bundle(bundle)
         return bundle
 
@@ -458,9 +678,23 @@ class AutomaticSlaMonitor:
             # Stage 2 Gate A: Check daemon heartbeat gap & local LAN gateway canary
             canary_ok: bool | None = None
             canary_ip = contract.probe_config.local_gateway_canary
+            auto_canary = False
+            if not canary_ip and self.auto_detect_gateway_canary:
+                iface_filter: str | None = None
+                if nic:
+                    try:
+                        ipaddress.ip_address(nic)
+                    except ValueError:
+                        iface_filter = nic
+                canary_ip = detect_linux_default_gateway(interface=iface_filter)
+                auto_canary = canary_ip is not None
             if canary_ip:
                 canary_res = await self._resolve_probe("icmp").execute(canary_ip, source_binding=nic)
-                canary_ok = canary_res.succeeded
+                raw_low = canary_res.raw_output.lower()
+                if auto_canary and ("not permitted" in raw_low or "permission denied" in raw_low):
+                    canary_ok = None
+                else:
+                    canary_ok = canary_res.succeeded
 
             cause = classify_outage_cause(
                 canary_reachable=canary_ok,
@@ -474,7 +708,7 @@ class AutomaticSlaMonitor:
             if cause == OutageCause.LOCAL_FAULT_SUSPECTED:
                 return "local_fault_suspected"
 
-            # Stage 2 Gate B: Gather heavy arbitration proof (`mtr` / `status_page_feed`) immediately!
+            # Stage 2 Gate B: Gather heavy arbitration proof (`mtr` / `ecmp_trace` / `status_page_feed`)
             async with self._nic_locks.acquire(nic):
                 for esc_name in escalation_probes:
                     esc_res = await self._resolve_probe(esc_name).execute(target, source_binding=nic, **http_opts)
@@ -483,6 +717,25 @@ class AutomaticSlaMonitor:
                     cycle_logs.append(
                         f"[{ts.isoformat()}] Stage-2 `{esc_name}`{cmd_note} evidence:\n{esc_res.raw_output}"
                     )
+
+            # Correlate multi-vantage spoke reports across independent ASNs if present (`BKL-06`)
+            if hasattr(self.storage, "get_recent_vantage_reports"):
+                recent_spokes = self.storage.get_recent_vantage_reports(
+                    sid,
+                    since_utc=ts - timedelta(minutes=15),
+                )
+                if recent_spokes:
+                    quorum = evaluate_multi_vantage_quorum(
+                        local_failed=True,
+                        recent_spoke_reports=recent_spokes,
+                    )
+                    cycle_logs.append(f"[{ts.isoformat()}] Multi-Vantage Quorum: {quorum.summary_line}")
+                    for srep in recent_spokes[:10]:
+                        cycle_logs.append(
+                            f"[{srep.get('timestamp_utc')}] Spoke `{srep.get('vantage_id')}` "
+                            f"({srep.get('asn_or_network')}) succeeded={srep.get('succeeded')} "
+                            f"cmd={srep.get('executed_command')}:\n{srep.get('raw_output')}"
+                        )
 
             self._staged_logs.setdefault(sid, []).extend(cycle_logs)
 
@@ -498,7 +751,7 @@ class AutomaticSlaMonitor:
                     f"[Pre-Outage Healthy Bookend]\n{self._last_healthy_log.pop(sid)}",
                     *logs_to_freeze,
                 ]
-            bundle = self._freeze_and_store_incident_bundle(contract, inc, logs_to_freeze, ts)
+            bundle = await self._freeze_and_store_incident_bundle(contract, inc, logs_to_freeze, ts)
             await self._stream_off_host_witness_receipt(contract, bundle)
 
             if not had_active_incident:
@@ -520,7 +773,7 @@ class AutomaticSlaMonitor:
             self._staged_logs.pop(sid, None)
             recovery_summary = "\n".join(healthy_cycle_logs) or f"[{ts.isoformat()}] Recovery confirmed."
             self._last_healthy_log[sid] = recovery_summary
-            rec_bundle = self._freeze_and_store_incident_bundle(
+            rec_bundle = await self._freeze_and_store_incident_bundle(
                 contract,
                 inc_after_ok,
                 [f"[Post-Outage Recovery Bookend]\n{recovery_summary}"],
@@ -579,7 +832,7 @@ class AutomaticSlaMonitor:
 
         self.storage.upsert_incident(inc, now_utc=ts, contract=contract)
         logs_to_freeze = self._staged_logs.pop(sid, []) or heavy_logs
-        h_bundle = self._freeze_and_store_incident_bundle(contract, inc, logs_to_freeze, ts)
+        h_bundle = await self._freeze_and_store_incident_bundle(contract, inc, logs_to_freeze, ts)
         await self._stream_off_host_witness_receipt(contract, h_bundle)
         if not had_active:
             all_bundles = self.storage.list_evidence_bundles(inc.incident_id)

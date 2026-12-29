@@ -54,8 +54,8 @@ flowchart LR
 
 ### External Companion Tools & Standards Referenced in Wiring
 - **Validation & Web Framework:** [Pydantic v2](https://docs.pydantic.dev/), [PyYAML](https://pyyaml.org/), [FastAPI](https://fastapi.tiangolo.com/), [HTMX](https://htmx.org/), and [Tailwind CSS](https://tailwindcss.com/)
-- **Network & Protocol Probes:** [iputils `ping`](https://github.com/iputils/iputils), [MTR](https://www.bitwizard.nl/mtr/), [iPerf3](https://iperf.fr/), and [HTTPX](https://www.python-httpx.org/)
-- **Time Sync & Cryptographic Verification:** [Chrony (`chronyc`)](https://chrony-project.org/), [systemd `timedatectl`](https://www.freedesktop.org/software/systemd/man/latest/timedatectl.html), [Python `cryptography` (Fernet)](https://cryptography.io/), and [GNU coreutils `sha256sum`](https://www.gnu.org/software/coreutils/)
+- **Network & Protocol Probes:** [iputils `ping`](https://github.com/iputils/iputils), [MTR](https://www.bitwizard.nl/mtr/), [Trippy (`trip`)](https://trippy.rs/), [RFC 5357 TWAMP](https://datatracker.ietf.org/doc/html/rfc5357) (`udp_dataplane`), [iPerf3](https://iperf.fr/), [Microsoft `ethr`](https://github.com/microsoft/ethr), and [HTTPX](https://www.python-httpx.org/)
+- **Time Sync & Cryptographic Verification:** [Chrony (`chronyc`)](https://chrony-project.org/), Linux Kernel `ntp_adjtime()`, [systemd `timedatectl`](https://www.freedesktop.org/software/systemd/man/latest/timedatectl.html), [Python `cryptography` (Fernet & RFC 8032 Ed25519)](https://cryptography.io/), [RFC 3161 Time-Stamp Protocol](https://datatracker.ietf.org/doc/html/rfc3161) / [OpenSSL `ts`](https://docs.openssl.org/3.5/man1/openssl-ts/), and [GNU coreutils `sha256sum`](https://www.gnu.org/software/coreutils/)
 - **Storage, Metrics & Relays:** [SQLite](https://www.sqlite.org/), [PostgreSQL](https://www.postgresql.org/), [Prometheus OpenMetrics](https://prometheus.io/), [LibreNMS](https://www.librenms.org/), [Microsoft Graph `Mail.Send`](https://learn.microsoft.com/en-us/graph/api/user-sendmail), and [Google Workspace SMTP Relay](https://support.google.com/a/answer/2956491)
 
 ---
@@ -99,8 +99,8 @@ Every declaration below is validated in `src/sla_punk/schema.py`. The **Wiring S
 | `target` | `str \| null` (`null`) | **Active (Wired End-to-End)** | Destination IP, `host:port`, or HTTPS URL. Determines `is_probe_ready`; when `null`, the contract stays in `DRAFT` mode on the Dashboard until an endpoint is supplied. |
 | `recommended_interval_sec` | `int` (`300`, `>=10`) | **Active (Wired End-to-End)** | Seconds between Stage 1 routine checks in `compute_staggered_offsets()` and `AutomaticSlaMonitor._loop` (e.g., `180`s for `99.999%`/`100%`, `300`s for `99.99%`, `600`s for `99.9%`, `900`s for `99.0%`/`best_effort`). |
 | `breach_consecutive_failures` | `int` (`3`, `>=1`) | **Active (Wired End-to-End)** | Number of consecutive failed/degraded cycles required by `IncidentTracker` before opening a formal Incident and dispatching alerts. |
-| `lightweight_probes` | `list[str]` (`["icmp","tcp","mtr"]`) | **Active (Wired End-to-End)** | Split automatically by `select_routine_and_escalation_probes()` into Stage 1 routine checks (`icmp`, `tcp`, `http_endpoint`, `dns_check`, `tls_check`) and Stage 2 on-anomaly arbitration proof (`mtr`, `status_page_feed`). All entries also run in `sla-punk probe run`. |
-| `heavy_probes` | `list[str]` (`[]`) | **Active (Wired End-to-End)** | Bandwidth/jitter probes (such as `iperf3`) scheduled at `max(interval * 4, 900)` seconds, serialized per NIC via `NicProbeLockRegistry`, executed automatically by `AutomaticSlaMonitor.run_heavy_probe_cycle()` and on demand via `sla-punk probe run --include-heavy`. |
+| `lightweight_probes` | `list[str]` (`["icmp","tcp","mtr"]`) | **Active (Wired End-to-End)** | Split automatically by `select_routine_and_escalation_probes()` into Stage 1 routine checks (`icmp`, `tcp`, `udp_dataplane`, `http_endpoint`, `dns_check`, `tls_check`) and Stage 2 on-anomaly arbitration proof (`mtr`, `ecmp_trace`, `status_page_feed`). All entries also run in `sla-punk probe run`. |
+| `heavy_probes` | `list[str]` (`[]`) | **Active (Wired End-to-End)** | Bandwidth/jitter/latency probes (`iperf3`, `ethr`) scheduled at `max(interval * 4, 900)` seconds, serialized per NIC via `NicProbeLockRegistry`, executed automatically by `AutomaticSlaMonitor.run_heavy_probe_cycle()` and on demand via `sla-punk probe run --include-heavy`. |
 | `http_config` | `HttpProbeConfig \| null` (`null`) | **Active (Section)** | L7 HTTP/API method, status code, response-time ceiling, body assertion, header capture, and vendor status feed settings (Section 2.4). |
 
 ### 2.4 `probe_config.http_config` (`HttpProbeConfig`)
@@ -215,7 +215,7 @@ Loaded via `resolve_system_config()` (`src/sla_punk/schema.py`), which merges `c
 | `scheduler.heartbeat_interval_sec` | `30` | **Active Metadata** | Target daemon liveness cadence for detecting host power/reboot gaps (`probe_offline_gap`). |
 | `scheduler.local_canary` | `LocalCanarySettings` | **Active (Section)** | Local LAN/CPE gateway disambiguation settings. |
 | `local_canary.enabled` | `true` | **Active (Enforced)** | Runs Stage 2 Gate A ICMP canary check whenever `probe_config.local_gateway_canary` is set on a contract. |
-| `local_canary.auto_detect_default_gateway` | `true` | **Reserved / Roadmap Declaration** | Reserved for automatic Linux `/proc/net/route` default-gateway discovery when `probe_config.local_gateway_canary` is omitted. |
+| `local_canary.auto_detect_default_gateway` | `true` | **Active (Wired End-to-End)** | Parses Linux `/proc/net/route` (`detect_linux_default_gateway()`) per-NIC when `probe_config.local_gateway_canary` is omitted, degrading safely when raw ICMP sockets are unprivileged. |
 | `scheduler.default_intervals_by_sla_pct` | `{"100.0":180, ...}` | **Active Reference Table** | Documents the standard SLA-percentage-to-interval mapping implemented in `derive_interval_from_sla()`. |
 
 ### 3.5 `incident_engine` (`IncidentEngineSettings` & `BusinessCalendarSettings`)

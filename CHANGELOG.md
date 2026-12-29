@@ -11,7 +11,15 @@ and all releases are distributed under the [GNU Affero General Public License v3
 ## [Unreleased]
 
 ### Added
-- **RFC 8032 Ed25519 Asymmetric Evidence Signing & Off-Host Witness Streaming (`BKL-07` / `BKL-17`):**
+- **[RFC 3161](https://datatracker.ietf.org/doc/html/rfc3161) Trusted Timestamping Authority (TSA) Countersignatures (`BKL-07` Part 2):**
+  - Added pure-Python ASN.1 DER `TimeStampReq` encoder (`build_rfc3161_timestamp_query`), async TSA client (`request_rfc3161_timestamp_token`), `SLA_PUNK_TSA_URL` daemon integration (with WAN-blackout graceful fallback), and `timestamps/<BUNDLE_ID>.tsq` + `timestamps/<BUNDLE_ID>.tsr` ZIP bundling verifiable offline via [OpenSSL `ts -verify`](https://docs.openssl.org/3.5/man1/openssl-ts/).
+- **Multi-Vantage Signed Spoke Telemetry & Multi-ASN Quorum Corroboration (`BKL-06`):**
+  - Added `sla-punk agent probe`, `POST /api/v1/vantage/report` (`X-SLA-Punk-Signature` HMAC-SHA256 via `SLA_PUNK_AGENT_SHARED_KEY`), `vantage_reports` persistence across SQLite & PostgreSQL 19, and `evaluate_multi_vantage_quorum()` (`multi_vantage_corroborated_breach` vs. `local_tail_isolated_spoke_healthy`) embedded into Stage 2 SHA-256 arbitration bundles.
+- **Data-Plane UDP/TWAMP-Lite (`udp_dataplane`), ECMP-Locked Flow Traceroute (`ecmp_trace`) & [Microsoft `ethr`](https://github.com/microsoft/ethr) Probe Plugins (`BKL-13` / `BKL-08`):**
+  - Added `UdpDataPlaneProbe` ([RFC 5357 TWAMP](https://datatracker.ietf.org/doc/html/rfc5357)-style UDP echo RTT, inter-packet jitter & packet-loss probe with DSCP `IP_TOS`, Linux `SO_BINDTODEVICE`, and strict FCC CAF `DA 18-710` timeout accounting), `EcmpFlowTraceProbe` ([Trippy](https://trippy.rs/) `--multipath-strategy paris` / constant-5-tuple `mtr --udp`), and `EthrNetworkProbe` (`ethr -c`).
+- **Passive Production `5xx` Access-Log Interval Importer & Linux `/proc/net/route` Auto-Canary (`BKL-14` / `BKL-08`):**
+  - Added `ingest_http_access_log_jsonl()` and `sla-punk ingest-logs` to evaluate production reverse-proxy / API-gateway JSONL request windows against `sla_targets.max_http_error_rate_pct` (freezing Ed25519-signed `passive_production_access_log` bundles with verbatim `cf-ray`, `x-request-id`, and `x-served-by` trace IDs), plus `detect_linux_default_gateway()` per-NIC default-gateway auto-discovery.
+- **RFC 8032 Ed25519 Asymmetric Evidence Signing & Off-Host Witness Streaming (`BKL-07` Part 1 / `BKL-17`):**
   - Added `sla-punk init-signing-key`, `sla-punk verify-evidence --public-key`, `SLA_PUNK_EVIDENCE_PRIVATE_KEY` support (with HKDF/SHA-256 deterministic fallback from `SLA_PUNK_MASTER_KEY`), `evidence_public_key.pem` ZIP inclusion, and `WebhookTargetType.EVIDENCE_WITNESS` real-time signed hash-receipt streaming to defeat root-admin `GENESIS_HASH` replay attacks.
 - **Container-Native Linux Kernel `ntp_adjtime()` Clock Reader (`BKL-15`):**
   - Added zero-binary `read_linux_kernel_ntp_adjtime()` via stdlib `ctypes` so slim Docker containers read kernel NTP PLL synchronization and millisecond offset directly without needing `chronyc` or `timedatectl` inside the container image.
@@ -25,7 +33,7 @@ and all releases are distributed under the [GNU Affero General Public License v3
   - Added `docs/legal-evidence-and-litigation-log.md` and enforced `--enforce-auth` (`SLA_PUNK_ENFORCE_AUTH=1`) by default in `Dockerfile` and `docker-compose.yml` (`BKL-16`, *In re Vee Vinhnee* compliance).
 
 ### Planned
-- See [BACKLOG.md](./BACKLOG.md) for remaining `v0.3.0` and `v1.0.0` items (`BKL-03`..`BKL-10`, `BKL-13`..`BKL-14`).
+- See [BACKLOG.md](./BACKLOG.md) for remaining `v0.3.0` and `v1.0.0` UX/ITSM items (`BKL-03`, `BKL-04`, `BKL-05`, `BKL-09`, `BKL-10`).
 
 ---
 

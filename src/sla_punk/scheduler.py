@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import asyncio
 import re
+import sys
 from collections import defaultdict
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
+from pathlib import Path
 
 from sla_punk.schema import MonitoredServiceContract, SlaTierMode
 
@@ -144,6 +146,48 @@ def classify_outage_cause(
     if canary_reachable is False:
         return OutageCause.LOCAL_FAULT_SUSPECTED
     return OutageCause.EXTERNAL_PROVIDER_BREACH
+
+
+def detect_linux_default_gateway(
+    interface: str | None = None,
+    route_table_text: str | None = None,
+) -> str | None:
+    """Parse Linux `/proc/net/route` default route (`Destination == 00000000`, `RTF_GATEWAY`) into dotted IPv4."""
+    raw_text = route_table_text
+    if raw_text is None:
+        route_path = Path("/proc/net/route")
+        if not sys.platform.startswith("linux") or not route_path.is_file():
+            return None
+        try:
+            raw_text = route_path.read_text(encoding="utf-8")
+        except OSError:
+            return None
+
+    candidates: list[tuple[int, str]] = []
+    for line in raw_text.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        iface, dest_hex, gw_hex, flags_hex = parts[0], parts[1], parts[2], parts[3]
+        if dest_hex != "00000000" or gw_hex == "00000000" or len(gw_hex) != 8:
+            continue
+        try:
+            flags = int(flags_hex, 16)
+            gw_int = int(gw_hex, 16)
+            metric = int(parts[6]) if len(parts) > 6 else 0
+        except ValueError:
+            continue
+        if not (flags & 0x0002):
+            continue
+        if interface and iface != interface:
+            continue
+        octets = gw_int.to_bytes(4, sys.byteorder)
+        candidates.append((metric, ".".join(str(b) for b in octets)))
+
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0])
+    return candidates[0][1]
 
 
 _ICS_COMPACT_UTC_RE = re.compile(

@@ -8,6 +8,8 @@ import ipaddress
 import json
 import re
 import shlex
+import shutil
+import socket
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -498,7 +500,6 @@ class Iperf3BandwidthProbe:
 
 
 import importlib.util
-import socket
 import ssl
 import xml.etree.ElementTree as ET
 from collections.abc import Awaitable, Callable
@@ -742,14 +743,434 @@ def load_custom_plugins_from_dir(plugins_dir: Path) -> dict[str, ProbePlugin]:
     return discovered
 
 
+def try_bind_socket_to_device(sock: socket.socket, source_binding: str | None) -> bool:
+    """Bind a socket to either a source IP or a Linux network interface via `SO_BINDTODEVICE`."""
+    if not source_binding:
+        return False
+    cleaned = _validate_target_token(source_binding, label="Invalid source_binding")
+    try:
+        ipaddress.ip_address(cleaned)
+        sock.bind((cleaned, 0))
+        return True
+    except ValueError:
+        pass
+    except OSError:
+        return False
+
+    so_bind = getattr(socket, "SO_BINDTODEVICE", None)
+    if so_bind is None:
+        return False
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, so_bind, cleaned.encode("ascii") + b"\x00")
+        return True
+    except OSError:
+        return False
+
+
+class UdpDataPlaneProbe:
+    """Active UDP/TWAMP-lite data-plane RTT, inter-packet jitter & loss probe with DSCP (`IP_TOS`) marking."""
+
+    name = "udp_dataplane"
+
+    def _probe_sync(
+        self,
+        host: str,
+        port: int,
+        source_binding: str | None,
+        count: int,
+        timeout_sec: float,
+        dscp: int,
+        payload_size: int,
+    ) -> tuple[list[float], int]:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_DGRAM)
+        family, socktype, proto, _, sockaddr = infos[0]
+        rtts_ms: list[float] = []
+        tos = (max(0, min(63, dscp)) & 0x3F) << 2
+
+        with socket.socket(family, socktype, proto) as sock:
+            sock.settimeout(timeout_sec)
+            try_bind_socket_to_device(sock, source_binding)
+            if tos > 0:
+                try:
+                    if family == socket.AF_INET6 and hasattr(socket, "IPV6_TCLASS"):
+                        sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_TCLASS, tos)
+                    else:
+                        sock.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, tos)
+                except OSError:
+                    pass
+
+            for seq in range(count):
+                prefix = f"SLAPUNK-TWAMP:{seq}:{time.time_ns()}:".encode("ascii")
+                pkt = prefix.ljust(payload_size, b"X")[:payload_size]
+                t0 = time.perf_counter()
+                try:
+                    sock.sendto(pkt, sockaddr)
+                    reply, _ = sock.recvfrom(max(2048, payload_size + 64))
+                    if reply:
+                        rtts_ms.append((time.perf_counter() - t0) * 1000.0)
+                except (TimeoutError, OSError):
+                    # FCC CAF DA 18-710 methodology: timeouts MUST be counted as lost packets, never discarded
+                    continue
+
+        return rtts_ms, count
+
+    async def execute(self, target: str, source_binding: str | None = None, **options: Any) -> ProbeResult:
+        count = max(1, int(options.get("count", 5)))
+        timeout_sec = float(options.get("timeout_sec", 1.5))
+        dscp = int(options.get("dscp", 0))
+        payload_size = max(24, min(1400, int(options.get("payload_size", 64))))
+        default_port = int(options.get("port", 862))  # RFC 5357 TWAMP default UDP reflector port
+
+        cleaned = _validate_target_token(target)
+        if "://" in cleaned:
+            parsed = urlparse(cleaned)
+            host = _validate_target_token(parsed.hostname or "")
+            port = parsed.port or default_port
+        elif ":" in cleaned and not cleaned.startswith("["):
+            host_part, _, port_part = cleaned.rpartition(":")
+            host = _validate_target_token(host_part)
+            port = int(port_part)
+        else:
+            host = cleaned
+            port = default_port
+
+        cmd_str = f"udp://{host}:{port} (count={count}, dscp={dscp})" + (
+            f" (bind={source_binding})" if source_binding else ""
+        )
+        ts = datetime.now(UTC)
+        try:
+            rtts, total_sent = await asyncio.to_thread(
+                self._probe_sync,
+                host,
+                port,
+                source_binding,
+                count,
+                timeout_sec,
+                dscp,
+                payload_size,
+            )
+        except OSError as exc:
+            return ProbeResult(
+                probe_type=self.name,
+                timestamp_utc=ts,
+                succeeded=False,
+                packet_loss_pct=100.0,
+                executed_command=cmd_str,
+                raw_output=f"UDP data-plane probe {host}:{port} failed: {exc}",
+            )
+
+        received = len(rtts)
+        loss_pct = round(((total_sent - received) / total_sent) * 100.0, 3)
+        avg_ms = round(sum(rtts) / received, 3) if received > 0 else None
+        if received >= 2:
+            diffs = [abs(rtts[idx] - rtts[idx - 1]) for idx in range(1, received)]
+            jitter_ms: float | None = round(sum(diffs) / len(diffs), 3)
+        elif received == 1:
+            jitter_ms = 0.0
+        else:
+            jitter_ms = None
+
+        ok = received > 0
+        return ProbeResult(
+            probe_type=self.name,
+            timestamp_utc=ts,
+            succeeded=ok,
+            latency_ms=avg_ms,
+            jitter_ms=jitter_ms,
+            packet_loss_pct=loss_pct,
+            executed_command=cmd_str,
+            raw_output=(
+                f"UDP TWAMP-lite {host}:{port} dscp={dscp}: {total_sent} sent, {received} received, "
+                f"{loss_pct:g}% packet loss, avg_rtt={avg_ms} ms, jitter={jitter_ms} ms"
+            ),
+        )
+
+
+def build_ecmp_trace_command(
+    target: str,
+    source_binding: str | None = None,
+    count: int = 5,
+    fixed_port: int = 33434,
+    fixed_src_port: int = 44444,
+) -> list[str]:
+    """Build Paris/Dublin ECMP-locked UDP flow traceroute (`trip` or constant-5-tuple `mtr --udp`)."""
+    host = _extract_host_from_target(target)
+    if shutil.which("trip"):
+        cmd = [
+            "trip",
+            host,
+            "--mode",
+            "json",
+            "-C",
+            str(max(1, int(count))),
+            "--multipath-strategy",
+            "paris",
+            "--udp",
+            "-P",
+            str(int(fixed_port)),
+            "-S",
+            str(int(fixed_src_port)),
+        ]
+        if source_binding:
+            nic = _validate_target_token(source_binding, label="Invalid source_binding")
+            try:
+                ipaddress.ip_address(nic)
+                cmd.extend(["-A", nic])
+            except ValueError:
+                cmd.extend(["-I", nic])
+        return cmd
+
+    cmd = [
+        "mtr",
+        "-n",
+        "--json",
+        "--udp",
+        "-c",
+        str(max(1, int(count))),
+        "-P",
+        str(int(fixed_port)),
+        "-L",
+        str(int(fixed_src_port)),
+    ]
+    if source_binding:
+        nic = _validate_target_token(source_binding, label="Invalid source_binding")
+        try:
+            ipaddress.ip_address(nic)
+            cmd.extend(["-a", nic])
+        except ValueError:
+            cmd.extend(["-I", nic])
+    cmd.append(host)
+    return cmd
+
+
+def parse_trippy_json_output(stdout: str, timestamp_utc: datetime | None = None) -> ProbeResult:
+    """Parse `trip --mode json` Paris/Dublin ECMP flow-traceroute JSON report into `ProbeResult`."""
+    ts = timestamp_utc or datetime.now(UTC)
+    payload = json.loads(stdout)
+    if "report" in payload:
+        mtr_res = parse_mtr_json_output(stdout, timestamp_utc=ts)
+        mtr_res.probe_type = "ecmp_trace"
+        return mtr_res
+
+    hops: list[dict[str, Any]] = payload.get("hops", [])
+    if not hops:
+        return ProbeResult(
+            probe_type="ecmp_trace",
+            timestamp_utc=ts,
+            succeeded=False,
+            packet_loss_pct=100.0,
+            raw_output=stdout,
+        )
+
+    final_hop = hops[-1]
+    loss_pct = float(final_hop.get("loss_pct", 100.0))
+    hosts = final_hop.get("hosts") or []
+    reachable = bool(hosts) and str(hosts[0]) != "???" and loss_pct < 100.0
+    avg_val = final_hop.get("avg_ms", final_hop.get("avg"))
+    jitter_val = final_hop.get("stddev_ms", final_hop.get("stddev"))
+    latency = float(avg_val) if reachable and avg_val is not None else None
+    jitter = float(jitter_val) if reachable and jitter_val is not None else None
+
+    return ProbeResult(
+        probe_type="ecmp_trace",
+        timestamp_utc=ts,
+        succeeded=reachable,
+        latency_ms=latency,
+        jitter_ms=jitter,
+        packet_loss_pct=loss_pct,
+        hops=hops,
+        raw_output=stdout,
+    )
+
+
+class EcmpFlowTraceProbe:
+    """Paris/Dublin ECMP-locked flow traceroute (`trip` or constant-5-tuple `mtr --udp`)."""
+
+    name = "ecmp_trace"
+
+    async def execute(self, target: str, source_binding: str | None = None, **options: Any) -> ProbeResult:
+        count = int(options.get("count", 5))
+        fixed_port = int(options.get("fixed_port", 33434))
+        fixed_src_port = int(options.get("fixed_src_port", 44444))
+        cmd = build_ecmp_trace_command(
+            target,
+            source_binding=source_binding,
+            count=count,
+            fixed_port=fixed_port,
+            fixed_src_port=fixed_src_port,
+        )
+        cmd_str = shlex.join(cmd)
+        ts = datetime.now(UTC)
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            out_bytes, err_bytes = await asyncio.wait_for(proc.communicate(), timeout=count * 3 + 10)
+        except (OSError, TimeoutError) as exc:
+            return ProbeResult(
+                probe_type=self.name,
+                timestamp_utc=ts,
+                succeeded=False,
+                packet_loss_pct=100.0,
+                executed_command=cmd_str,
+                raw_output=f"ECMP flow traceroute failed: {exc}",
+            )
+
+        stdout = out_bytes.decode("utf-8", errors="replace").strip()
+        stderr = err_bytes.decode("utf-8", errors="replace").strip()
+        if proc.returncode != 0 or not stdout.startswith("{"):
+            return ProbeResult(
+                probe_type=self.name,
+                timestamp_utc=ts,
+                succeeded=False,
+                packet_loss_pct=100.0,
+                executed_command=cmd_str,
+                raw_output=stderr or stdout or f"ecmp_trace exited with status {proc.returncode}",
+            )
+        parsed = parse_trippy_json_output(stdout, timestamp_utc=ts)
+        parsed.executed_command = cmd_str
+        return parsed
+
+
+_ETHR_NUM_RE = re.compile(r"^\s*(?P<num>\d+(?:\.\d+)?)\s*(?P<unit>[A-Za-z/]*)\s*$")
+
+
+def build_ethr_command(
+    target: str,
+    test_type: str = "l",
+    protocol: str = "tcp",
+    duration_sec: int = 5,
+) -> list[str]:
+    """Build Microsoft `ethr` client invocation (Azure VM / ExpressRoute latency, PPS, CPS & bandwidth)."""
+    host = _extract_host_from_target(target)
+    t_clean = test_type.strip().lower()
+    p_clean = protocol.strip().lower()
+    if t_clean not in {"b", "c", "p", "l"}:
+        raise ValueError(f"Unsupported ethr test_type: {test_type!r}")
+    if p_clean not in {"tcp", "udp", "icmp", "http"}:
+        raise ValueError(f"Unsupported ethr protocol: {protocol!r}")
+    return ["ethr", "-c", host, "-t", t_clean, "-p", p_clean, "-d", f"{max(1, int(duration_sec))}s"]
+
+
+def _parse_ethr_duration_ms(raw_val: str) -> float | None:
+    m = _ETHR_NUM_RE.match(raw_val)
+    if not m:
+        return None
+    val = float(m.group("num"))
+    unit = m.group("unit").lower()
+    if unit in ("us", "µs"):
+        return round(val / 1000.0, 4)
+    if unit == "s":
+        return round(val * 1000.0, 4)
+    return round(val, 4)
+
+
+def _parse_ethr_bandwidth_mbps(raw_val: str) -> float | None:
+    m = _ETHR_NUM_RE.match(raw_val)
+    if not m:
+        return None
+    val = float(m.group("num"))
+    unit = m.group("unit").lower()
+    if unit.startswith("g"):
+        return round(val * 1000.0, 3)
+    if unit.startswith("k"):
+        return round(val / 1000.0, 3)
+    return round(val, 3)
+
+
+def parse_ethr_json_output(stdout: str, timestamp_utc: datetime | None = None) -> ProbeResult:
+    """Parse Microsoft `ethr` JSON/JSONL output lines into `ProbeResult`."""
+    ts = timestamp_utc or datetime.now(UTC)
+    latencies: list[float] = []
+    bandwidths: list[float] = []
+
+    for line in stdout.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("{"):
+            continue
+        try:
+            obj = json.loads(stripped)
+        except json.JSONDecodeError:
+            continue
+        if "Avg" in obj and isinstance(obj["Avg"], str):
+            ms = _parse_ethr_duration_ms(obj["Avg"])
+            if ms is not None:
+                latencies.append(ms)
+        if "Bandwidth" in obj and isinstance(obj["Bandwidth"], str):
+            mbps = _parse_ethr_bandwidth_mbps(obj["Bandwidth"])
+            if mbps is not None:
+                bandwidths.append(mbps)
+
+    ok = bool(latencies or bandwidths)
+    avg_lat = round(sum(latencies) / len(latencies), 3) if latencies else None
+    avg_bw = round(sum(bandwidths) / len(bandwidths), 3) if bandwidths else None
+    return ProbeResult(
+        probe_type="ethr",
+        timestamp_utc=ts,
+        succeeded=ok,
+        latency_ms=avg_lat,
+        throughput_mbps=avg_bw,
+        packet_loss_pct=0.0 if ok else 100.0,
+        raw_output=stdout,
+    )
+
+
+class EthrNetworkProbe:
+    """Microsoft `ethr` active network SLA probe (`ethr -c`) serialized per NIC."""
+
+    name = "ethr"
+
+    def __init__(self, lock_registry: NicProbeLockRegistry | None = None) -> None:
+        self._lock_registry = lock_registry
+
+    async def execute(self, target: str, source_binding: str | None = None, **options: Any) -> ProbeResult:
+        test_type = str(options.get("test_type", "l"))
+        protocol = str(options.get("protocol", "tcp"))
+        duration_sec = int(options.get("duration_sec", 5))
+        cmd = build_ethr_command(target, test_type=test_type, protocol=protocol, duration_sec=duration_sec)
+        cmd_str = shlex.join(cmd)
+        lock_ctx = self._lock_registry.acquire(source_binding) if self._lock_registry else nullcontext()
+        ts = datetime.now(UTC)
+        try:
+            async with lock_ctx:
+                proc = await asyncio.create_subprocess_exec(
+                    *cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                out_bytes, err_bytes = await asyncio.wait_for(proc.communicate(), timeout=duration_sec + 10)
+        except (OSError, TimeoutError) as exc:
+            return ProbeResult(
+                probe_type=self.name,
+                timestamp_utc=ts,
+                succeeded=False,
+                packet_loss_pct=100.0,
+                executed_command=cmd_str,
+                raw_output=f"ethr execution failed: {exc}",
+            )
+
+        stdout = out_bytes.decode("utf-8", errors="replace").strip()
+        stderr = err_bytes.decode("utf-8", errors="replace").strip()
+        parsed = parse_ethr_json_output(stdout, timestamp_utc=ts)
+        if not parsed.succeeded and stderr:
+            parsed.raw_output = stderr
+        parsed.executed_command = cmd_str
+        return parsed
+
+
 def get_probe_plugin(name: str, plugins_dir: Path | None = None) -> ProbePlugin:
     """Resolve a built-in or third-party `plugins/` probe runner by identifier."""
     registry: dict[str, ProbePlugin] = {
         "icmp": IcmpPingProbe(),
         "tcp": TcpConnectProbe(),
         "mtr": MtrPathProbe(),
+        "ecmp_trace": EcmpFlowTraceProbe(),
+        "udp_dataplane": UdpDataPlaneProbe(),
         "http_endpoint": HttpApiEndpointProbe(),
         "iperf3": Iperf3BandwidthProbe(),
+        "ethr": EthrNetworkProbe(),
         "dns_check": DnsCheckProbe(),
         "tls_check": TlsCheckProbe(),
         "status_page_feed": StatusPageFeedProbe(),

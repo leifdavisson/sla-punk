@@ -116,7 +116,9 @@ class SqliteStorageEngine:
                     vantage_host TEXT NOT NULL DEFAULT '',
                     contract_sha256 TEXT NOT NULL DEFAULT '',
                     signature_ed25519 TEXT NOT NULL DEFAULT '',
-                    public_key_ed25519 TEXT NOT NULL DEFAULT ''
+                    public_key_ed25519 TEXT NOT NULL DEFAULT '',
+                    rfc3161_tsq_b64 TEXT NOT NULL DEFAULT '',
+                    rfc3161_tsr_b64 TEXT NOT NULL DEFAULT ''
                 );
 
                 CREATE TRIGGER IF NOT EXISTS trg_arbitration_evidence_no_update
@@ -222,6 +224,26 @@ class SqliteStorageEngine:
                     rotated_by TEXT NOT NULL,
                     rotated_at_utc TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS vantage_reports (
+                    report_id TEXT PRIMARY KEY,
+                    service_identifier TEXT NOT NULL,
+                    vantage_id TEXT NOT NULL,
+                    asn_or_network TEXT NOT NULL,
+                    timestamp_utc TEXT NOT NULL,
+                    probe_type TEXT NOT NULL,
+                    succeeded INTEGER NOT NULL,
+                    latency_ms REAL,
+                    packet_loss_pct REAL,
+                    http_status_code INTEGER,
+                    captured_headers_json TEXT NOT NULL DEFAULT '{}',
+                    executed_command TEXT NOT NULL DEFAULT '',
+                    raw_output TEXT NOT NULL DEFAULT '',
+                    received_at_utc TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_vantage_reports_service_ts
+                    ON vantage_reports (service_identifier, timestamp_utc DESC);
                 """
             )
             # Safe additive migrations for pre-existing local SQLite databases
@@ -239,6 +261,8 @@ class SqliteStorageEngine:
             self._ensure_column(conn, "arbitration_evidence", "contract_sha256", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "arbitration_evidence", "signature_ed25519", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "arbitration_evidence", "public_key_ed25519", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "arbitration_evidence", "rfc3161_tsq_b64", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "arbitration_evidence", "rfc3161_tsr_b64", "TEXT NOT NULL DEFAULT ''")
 
     def upsert_contract(self, contract: MonitoredServiceContract, now_utc: datetime | None = None) -> None:
         ts = (now_utc or datetime.now(UTC)).isoformat()
@@ -632,8 +656,8 @@ class SqliteStorageEngine:
                     bundle_id, incident_id, created_at_utc, ntp_clock_offset_ms,
                     raw_logs_json, prev_bundle_sha256, payload_sha256, chain_sha256,
                     ntp_sync_status, provenance, vantage_host, contract_sha256,
-                    signature_ed25519, public_key_ed25519
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    signature_ed25519, public_key_ed25519, rfc3161_tsq_b64, rfc3161_tsr_b64
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     bundle.bundle_id,
@@ -650,6 +674,8 @@ class SqliteStorageEngine:
                     bundle.contract_sha256,
                     bundle.signature_ed25519,
                     bundle.public_key_ed25519,
+                    bundle.rfc3161_tsq_b64,
+                    bundle.rfc3161_tsr_b64,
                 ),
             )
 
@@ -682,6 +708,8 @@ class SqliteStorageEngine:
                     contract_sha256=str(row.get("contract_sha256") or ""),
                     signature_ed25519=str(row.get("signature_ed25519") or ""),
                     public_key_ed25519=str(row.get("public_key_ed25519") or ""),
+                    rfc3161_tsq_b64=str(row.get("rfc3161_tsq_b64") or ""),
+                    rfc3161_tsr_b64=str(row.get("rfc3161_tsr_b64") or ""),
                 )
             )
         return bundles
@@ -984,6 +1012,63 @@ class SqliteStorageEngine:
                 (password_hash, rotated_by, ts),
             )
 
+    def record_vantage_report(self, payload: dict[str, Any], now_utc: datetime | None = None) -> str:
+        rep_id = f"VR-{uuid.uuid4().hex[:10].upper()}"
+        rx_ts = (now_utc or datetime.now(UTC)).isoformat()
+        ts_iso = str(payload.get("timestamp_utc") or rx_ts)
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO vantage_reports (
+                    report_id, service_identifier, vantage_id, asn_or_network, timestamp_utc,
+                    probe_type, succeeded, latency_ms, packet_loss_pct, http_status_code,
+                    captured_headers_json, executed_command, raw_output, received_at_utc
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rep_id,
+                    str(payload["service_identifier"]),
+                    str(payload["vantage_id"]),
+                    str(payload.get("asn_or_network") or "unknown-asn"),
+                    ts_iso,
+                    str(payload.get("probe_type") or "probe"),
+                    1 if bool(payload.get("succeeded")) else 0,
+                    float(payload["latency_ms"]) if payload.get("latency_ms") is not None else None,
+                    float(payload["packet_loss_pct"]) if payload.get("packet_loss_pct") is not None else None,
+                    int(payload["http_status_code"]) if payload.get("http_status_code") is not None else None,
+                    json.dumps(payload.get("captured_headers") or {}),
+                    str(payload.get("executed_command") or ""),
+                    str(payload.get("raw_output") or ""),
+                    rx_ts,
+                ),
+            )
+        return rep_id
+
+    def get_recent_vantage_reports(
+        self,
+        service_id: str,
+        since_utc: datetime,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        since_iso = since_utc.astimezone(UTC).isoformat()
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM vantage_reports
+                WHERE service_identifier = ? AND timestamp_utc >= ?
+                ORDER BY timestamp_utc DESC
+                LIMIT ?
+                """,
+                (service_id, since_iso, limit),
+            ).fetchall()
+        results: list[dict[str, Any]] = []
+        for raw in rows:
+            r = dict(raw)
+            r["succeeded"] = bool(r["succeeded"])
+            r["captured_headers"] = json.loads(r.pop("captured_headers_json", "{}"))
+            results.append(r)
+        return results
+
 
 class PostgresStorageEngine:
     """PostgreSQL 19 persistence engine (`psycopg` v3) sharing schema & PL/pgSQL append-only triggers."""
@@ -1093,7 +1178,9 @@ class PostgresStorageEngine:
                 vantage_host TEXT NOT NULL DEFAULT '',
                 contract_sha256 TEXT NOT NULL DEFAULT '',
                 signature_ed25519 TEXT NOT NULL DEFAULT '',
-                public_key_ed25519 TEXT NOT NULL DEFAULT ''
+                public_key_ed25519 TEXT NOT NULL DEFAULT '',
+                rfc3161_tsq_b64 TEXT NOT NULL DEFAULT '',
+                rfc3161_tsr_b64 TEXT NOT NULL DEFAULT ''
             )
             """,
             """
@@ -1207,6 +1294,28 @@ class PostgresStorageEngine:
                 rotated_by TEXT NOT NULL,
                 rotated_at_utc TEXT NOT NULL
             )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS vantage_reports (
+                report_id TEXT PRIMARY KEY,
+                service_identifier TEXT NOT NULL,
+                vantage_id TEXT NOT NULL,
+                asn_or_network TEXT NOT NULL,
+                timestamp_utc TEXT NOT NULL,
+                probe_type TEXT NOT NULL,
+                succeeded INTEGER NOT NULL,
+                latency_ms DOUBLE PRECISION,
+                packet_loss_pct DOUBLE PRECISION,
+                http_status_code INTEGER,
+                captured_headers_json TEXT NOT NULL DEFAULT '{}',
+                executed_command TEXT NOT NULL DEFAULT '',
+                raw_output TEXT NOT NULL DEFAULT '',
+                received_at_utc TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_pg_vantage_reports_service_ts
+                ON vantage_reports (service_identifier, timestamp_utc DESC)
             """,
         ]
         with self._connect() as conn, conn.cursor() as cur:
@@ -1558,8 +1667,8 @@ class PostgresStorageEngine:
                     bundle_id, incident_id, created_at_utc, ntp_clock_offset_ms,
                     raw_logs_json, prev_bundle_sha256, payload_sha256, chain_sha256,
                     ntp_sync_status, provenance, vantage_host, contract_sha256,
-                    signature_ed25519, public_key_ed25519
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    signature_ed25519, public_key_ed25519, rfc3161_tsq_b64, rfc3161_tsr_b64
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
                     bundle.bundle_id,
@@ -1576,6 +1685,8 @@ class PostgresStorageEngine:
                     bundle.contract_sha256,
                     bundle.signature_ed25519,
                     bundle.public_key_ed25519,
+                    bundle.rfc3161_tsq_b64,
+                    bundle.rfc3161_tsr_b64,
                 ),
             )
 
@@ -1599,6 +1710,8 @@ class PostgresStorageEngine:
                 contract_sha256=str(r.get("contract_sha256") or ""),
                 signature_ed25519=str(r.get("signature_ed25519") or ""),
                 public_key_ed25519=str(r.get("public_key_ed25519") or ""),
+                rfc3161_tsq_b64=str(r.get("rfc3161_tsq_b64") or ""),
+                rfc3161_tsr_b64=str(r.get("rfc3161_tsr_b64") or ""),
             )
             for r in rows
         ]
@@ -1863,6 +1976,64 @@ class PostgresStorageEngine:
                 """,
                 (password_hash, rotated_by, ts),
             )
+
+    def record_vantage_report(self, payload: dict[str, Any], now_utc: datetime | None = None) -> str:
+        rep_id = f"VR-{uuid.uuid4().hex[:10].upper()}"
+        rx_ts = (now_utc or datetime.now(UTC)).isoformat()
+        ts_iso = str(payload.get("timestamp_utc") or rx_ts)
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO vantage_reports (
+                    report_id, service_identifier, vantage_id, asn_or_network, timestamp_utc,
+                    probe_type, succeeded, latency_ms, packet_loss_pct, http_status_code,
+                    captured_headers_json, executed_command, raw_output, received_at_utc
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    rep_id,
+                    str(payload["service_identifier"]),
+                    str(payload["vantage_id"]),
+                    str(payload.get("asn_or_network") or "unknown-asn"),
+                    ts_iso,
+                    str(payload.get("probe_type") or "probe"),
+                    1 if bool(payload.get("succeeded")) else 0,
+                    float(payload["latency_ms"]) if payload.get("latency_ms") is not None else None,
+                    float(payload["packet_loss_pct"]) if payload.get("packet_loss_pct") is not None else None,
+                    int(payload["http_status_code"]) if payload.get("http_status_code") is not None else None,
+                    json.dumps(payload.get("captured_headers") or {}),
+                    str(payload.get("executed_command") or ""),
+                    str(payload.get("raw_output") or ""),
+                    rx_ts,
+                ),
+            )
+        return rep_id
+
+    def get_recent_vantage_reports(
+        self,
+        service_id: str,
+        since_utc: datetime,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        since_iso = since_utc.astimezone(UTC).isoformat()
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT * FROM vantage_reports
+                WHERE service_identifier = %s AND timestamp_utc >= %s
+                ORDER BY timestamp_utc DESC
+                LIMIT %s
+                """,
+                (service_id, since_iso, limit),
+            )
+            rows = cur.fetchall()
+        results: list[dict[str, Any]] = []
+        for raw in rows:
+            r = dict(raw)
+            r["succeeded"] = bool(r["succeeded"])
+            r["captured_headers"] = json.loads(r.pop("captured_headers_json", "{}"))
+            results.append(r)
+        return results
 
 
 def create_storage_engine(

@@ -228,3 +228,18 @@ async def exchange_oidc_code_and_map_role(
     email = str(claims.get("email") or claims.get("preferred_username") or claims.get("sub") or "sso-user")
     role = map_claims_to_role(claims, group_role_map=group_role_map, default_role=default_role)
     return SessionClaims(email=email, role=role, exp=exp, auth_method=provider.value)
+
+
+def sign_vantage_report_hmac(payload: dict[str, Any], secret_key: str) -> str:
+    """Compute canonical HMAC-SHA256 signature for remote multi-vantage spoke probe reports."""
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    mac_key = hashlib.sha256(f"slapunk-vantage-hmac:{secret_key}".encode()).digest()
+    return hmac.new(mac_key, canonical, hashlib.sha256).hexdigest()
+
+
+def verify_vantage_report_hmac(payload: dict[str, Any], signature: str | None, secret_key: str) -> bool:
+    """Constant-time verification of `X-SLA-Punk-Signature` on incoming multi-vantage spoke telemetry."""
+    if not signature or not secret_key:
+        return False
+    expected = sign_vantage_report_hmac(payload, secret_key)
+    return hmac.compare_digest(signature.strip(), expected)

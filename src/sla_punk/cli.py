@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
+import httpx
 from pydantic import ValidationError
 
 from sla_punk.auth_and_mail import generate_master_key, hash_break_glass_password
@@ -21,7 +22,11 @@ from sla_punk.evidence import (
     generate_ed25519_keypair_pem,
     verify_evidence_chain,
 )
-from sla_punk.monitor import evaluate_probe_against_sla_targets
+from sla_punk.monitor import (
+    evaluate_probe_against_sla_targets,
+    ingest_http_access_log_jsonl,
+    select_routine_and_escalation_probes,
+)
 from sla_punk.probes import get_probe_plugin
 from sla_punk.reporting import prune_and_rollup_raw_metrics
 from sla_punk.scheduler import compute_staggered_offsets, parse_ics_maintenance_windows
@@ -31,6 +36,7 @@ from sla_punk.schema import (
     resolve_system_config,
     validate_contracts_yaml_str,
 )
+from sla_punk.security import sign_vantage_report_hmac
 from sla_punk.setup_wizard import (
     SsoConnectorSetupInput,
     SsoProviderType,
@@ -234,6 +240,27 @@ def build_parser() -> argparse.ArgumentParser:
     p_mprune.add_argument("--retention-days", type=int, default=90)
     p_mprune.add_argument("--db", type=Path, default=Path("data/slapunk.sqlite3"))
 
+    p_ingest = sub.add_parser(
+        "ingest-logs",
+        help="Evaluate passive production HTTP access-log JSONL intervals against contractual 5xx error-rate SLAs.",
+    )
+    p_ingest.add_argument("--contract", type=Path, required=True, help="Path to contract YAML.")
+    p_ingest.add_argument("--file", type=Path, required=True, help="Path to production JSONL access log.")
+    p_ingest.add_argument("--interval-minutes", type=int, default=5, help="Evaluation window size in minutes.")
+    p_ingest.add_argument("--db", type=Path, default=Path("data/slapunk.sqlite3"))
+
+    p_agent = sub.add_parser(
+        "agent",
+        help="Run remote multi-vantage spoke probes and push HMAC-signed telemetry to a central SLA PUNK hub.",
+    )
+    agent_sub = p_agent.add_subparsers(dest="agent_cmd", required=True)
+    p_aprobe = agent_sub.add_parser("probe", help="Execute contract probes once from this vantage and report to hub.")
+    p_aprobe.add_argument("--hub", required=True, help="Base URL of central SLA PUNK hub (e.g., https://sla.example.org).")
+    p_aprobe.add_argument("--vantage-id", required=True, help="Unique spoke identifier (e.g., spoke-aws-us-west-2).")
+    p_aprobe.add_argument("--asn", required=True, help="Autonomous System Number or transit label (e.g., AS16509).")
+    p_aprobe.add_argument("--contract", type=Path, required=True, help="Path to contract YAML.")
+    p_aprobe.add_argument("--target", default=None, help="Optional target IP/URL override.")
+
     p_daemon = sub.add_parser("daemon", help="Run SLA PUNK Web UI & background probe daemon.")
     daemon_sub = p_daemon.add_subparsers(dest="daemon_cmd", required=True)
     p_dstart = daemon_sub.add_parser("start", help="Start FastAPI Web UI & probe engine.")
@@ -412,6 +439,88 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                 f"deleted {stats['pruned_raw_rows']} raw probe row(s) older than {args.retention_days} days."
             )
             return 0
+    if args.command == "ingest-logs":
+        key = os.environ.get("SLA_PUNK_MASTER_KEY") or generate_master_key()
+        db = create_storage_engine(db_path=args.db)
+        db.init_schema()
+        contracts = validate_contracts_yaml_str(args.contract.read_text(encoding="utf-8"))
+        jsonl_body = args.file.read_text(encoding="utf-8")
+        any_breach = False
+        for contract in contracts:
+            db.upsert_contract(contract)
+            stats = ingest_http_access_log_jsonl(
+                jsonl_text=jsonl_body,
+                contract=contract,
+                storage=db,
+                master_key=key,
+                interval_minutes=args.interval_minutes,
+            )
+            print(
+                f"[INGESTED] {contract.service_identifier}: {stats['total_requests']} reqs, "
+                f"{stats['error_5xx_requests']} HTTP 5xx, {stats['breached_windows']}/{stats['windows_evaluated']} "
+                "window(s) breached SLA."
+            )
+            if stats["breached_windows"] > 0:
+                any_breach = True
+        return 2 if any_breach else 0
+    if args.command == "agent" and args.agent_cmd == "probe":
+        shared_key = (
+            os.environ.get("SLA_PUNK_AGENT_SHARED_KEY", "").strip()
+            or os.environ.get("SLA_PUNK_MASTER_KEY", "").strip()
+        )
+        if not shared_key:
+            print("Set SLA_PUNK_AGENT_SHARED_KEY (or SLA_PUNK_MASTER_KEY) to sign spoke telemetry.", file=sys.stderr)
+            return 1
+        contracts = validate_contracts_yaml_str(args.contract.read_text(encoding="utf-8"))
+        hub_endpoint = args.hub.rstrip("/") + "/api/v1/vantage/report"
+
+        async def _push_spoke() -> int:
+            rc = 0
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                for contract in contracts:
+                    target = args.target or contract.probe_config.target
+                    if not target:
+                        continue
+                    routine, _ = select_routine_and_escalation_probes(contract)
+                    http_opts = (
+                        contract.probe_config.http_config.model_dump()
+                        if contract.probe_config.http_config
+                        else {}
+                    )
+                    for p_name in routine:
+                        res = await get_probe_plugin(p_name).execute(
+                            target,
+                            source_binding=contract.probe_config.source_binding,
+                            **http_opts,
+                        )
+                        payload = {
+                            "service_identifier": contract.service_identifier,
+                            "vantage_id": args.vantage_id,
+                            "asn_or_network": args.asn,
+                            "timestamp_utc": res.timestamp_utc.isoformat(),
+                            "probe_type": res.probe_type,
+                            "succeeded": res.succeeded,
+                            "latency_ms": res.latency_ms,
+                            "packet_loss_pct": res.packet_loss_pct,
+                            "http_status_code": res.http_status_code,
+                            "captured_headers": res.captured_headers,
+                            "executed_command": res.executed_command,
+                            "raw_output": res.raw_output,
+                        }
+                        sig = sign_vantage_report_hmac(payload, shared_key)
+                        resp = await client.post(
+                            hub_endpoint,
+                            json=payload,
+                            headers={"X-SLA-Punk-Signature": sig},
+                        )
+                        if resp.status_code != 201:
+                            print(f"[FAIL] Hub returned HTTP {resp.status_code}: {resp.text}", file=sys.stderr)
+                            rc = 1
+                        else:
+                            print(f"[REPORTED] {contract.service_identifier} ({p_name}) -> {hub_endpoint}")
+            return rc
+
+        return asyncio.run(_push_spoke())
     if args.command == "daemon" and args.daemon_cmd == "start":
         import uvicorn
 

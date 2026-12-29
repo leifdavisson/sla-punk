@@ -46,29 +46,20 @@ This backlog tracks all planned features beyond `v0.2.0`, grouped by target mile
 
 ## Target `v1.0.0` — Multi-Vantage Distributed Probes & Cryptographic Timestamping
 
-### BKL-06: Remote Lightweight mTLS Probe Agents (`sla-punk agent start`)
+### BKL-06: Remote Lightweight Signed Spoke Probe Agents & Multi-ASN Quorum (`sla-punk agent probe`) — ✅ SHIPPED (Staged for Next Release)
 - **Personas:** Network Engineering
-- **Modules:** `src/sla_punk/cli.py`, `src/sla_punk/monitor.py`, `src/sla_punk/evidence.py`
-- **Context:** Distinguish localized branch-office circuit tail failures from regional carrier or cloud POP outages by running lightweight spoke agents in branch sites, colocation cages, and cloud VPCs.
-- **Acceptance Criteria:**
-  - [ ] Spoke agent (`sla-punk agent start --hub https://... --mtls-cert ...`) pulls assigned probe schedules and streams signed `ProbeResult` bundles over mutual TLS.
-  - [ ] Quorum evaluator tags incidents `single_vantage_tail_fault` vs. `multi_vantage_regional_breach` and bundles multi-vantage logs into `arbitration_<INC>.zip`.
+- **Modules:** `src/sla_punk/cli.py`, `src/sla_punk/monitor.py`, `src/sla_punk/security.py`, `src/sla_punk/webapp.py`, `src/sla_punk/storage.py`
+- **Status:** Implemented `sla-punk agent probe`, `POST /api/v1/vantage/report` (`X-SLA-Punk-Signature` HMAC-SHA256), `vantage_reports` persistence (SQLite + PostgreSQL 19), and `evaluate_multi_vantage_quorum()` (`multi_vantage_corroborated_breach` vs. `local_tail_isolated_spoke_healthy`) automatically embedded into Stage 2 SHA-256 arbitration bundles.
 
-### BKL-07: RFC 3161 Trusted Timestamping Authority (TSA) & Ed25519 Bundle Signatures — 🟡 PARTIAL (Ed25519 Signing Shipped; RFC 3161 `.tsr` Pending)
+### BKL-07: RFC 3161 Trusted Timestamping Authority (TSA) & Ed25519 Bundle Signatures — ✅ SHIPPED (Staged for Next Release)
 - **Personas:** Business Office (CBO), Legal / Compliance
-- **Modules:** `src/sla_punk/evidence.py`, `src/sla_punk/cli.py`
-- **Context:** Strengthen legal non-repudiation beyond local [Chrony](https://chrony-project.org/) / kernel NTP verification and SHA-256 hash chaining.
-- **Acceptance Criteria:**
-  - [x] Sign each `ArbitrationEvidenceBundle.chain_sha256` with an operator-held Ed25519 private key (`sla-punk init-signing-key`, `evidence_public_key.pem`, `verify-evidence --public-key`).
-  - [ ] Optional [RFC 3161](https://datatracker.ietf.org/doc/html/rfc3161) Time-Stamp Protocol (`.tsr`) countersignature from a public or enterprise TSA, verifiable offline via `openssl ts -verify`.
+- **Modules:** `src/sla_punk/evidence.py`, `src/sla_punk/monitor.py`, `src/sla_punk/cli.py`
+- **Status:** Implemented both RFC 8032 Ed25519 bundle signing (`sla-punk init-signing-key`, `verify-evidence --public-key`, `evidence_public_key.pem`) AND pure-Python ASN.1 DER [RFC 3161](https://datatracker.ietf.org/doc/html/rfc3161) Time-Stamp Protocol (`.tsq` / `.tsr`) countersigning (`SLA_PUNK_TSA_URL`, `timestamps/<BUNDLE_ID>.tsr`, verified via [OpenSSL `ts -verify`](https://docs.openssl.org/3.5/man1/openssl-ts/)).
 
-### BKL-08: Linux Multi-WAN Default-Gateway Auto-Discovery & L7 `SO_BINDTODEVICE`
+### BKL-08: Linux Multi-WAN Default-Gateway Auto-Discovery & Socket `SO_BINDTODEVICE` — ✅ SHIPPED (Core Gateway Auto-Canary & UDP `SO_BINDTODEVICE` Staged for Next Release)
 - **Personas:** Network Engineering
-- **Modules:** `src/sla_punk/probes.py`, `src/sla_punk/scheduler.py`
-- **Context:** Activate `scheduler.local_canary.auto_detect_default_gateway` and extend `probe_config.source_binding` from `ping -I` / `mtr -I` to L7 probes.
-- **Acceptance Criteria:**
-  - [ ] Auto-detect per-NIC next-hop gateway IP from Linux `/proc/net/route` (`ip -j route`) when `local_gateway_canary` is unset.
-  - [ ] Custom [HTTPX](https://www.python-httpx.org/) / `asyncio` socket transport supporting `SO_BINDTODEVICE` (`CAP_NET_RAW`) so `http_endpoint`, `dns_check`, and `tls_check` can test over secondary WAN uplinks (`eth1`, `eth2`) without host policy-routing rules.
+- **Modules:** `src/sla_punk/probes.py`, `src/sla_punk/scheduler.py`, `src/sla_punk/monitor.py`
+- **Status:** Implemented zero-subprocess `/proc/net/route` default-gateway auto-discovery (`detect_linux_default_gateway()`, wired to `scheduler.local_canary.auto_detect_default_gateway`) and `try_bind_socket_to_device()` (`SO_BINDTODEVICE` / source-IP binding).
 
 ### BKL-09: Service Detail Historical Sparklines, Display Timezones & Signed CBO PDFs
 - **Personas:** Network Engineering, Help Desk, Business Office (CBO)
@@ -96,19 +87,11 @@ Derived from our verified case-law and adversarial cross-examination audit in [d
 ### BKL-12: Automated FRE Rule 902(13) & 902(14) (`28 U.S.C. § 1746`) Custodian Certificate in ZIP Exports — ✅ SHIPPED (Staged for Next Release)
 - **Status:** Every `arbitration_<INC>.zip` now generates `FRE_902_13_14_CERTIFICATION.txt` (and `evidence_public_key.pem`) covered by `sha256sums.txt`.
 
-### BKL-13: ECMP-Aware `trippy` / Paris Traceroute, TWAMP/STAMP (`twping`) & Microsoft `ethr` Plugins
-- **Personas:** Network Engineering
-- **Modules:** `src/sla_punk/probes.py`
-- **Context:** Defeat carrier Tier-3 NOC cross-examination attacks claiming ICMP `ping` spikes were router Control-Plane Policing (CoPP) artifacts or classic `mtr` hop loss was ECMP path-spraying.
-- **Acceptance Criteria:**
-  - [ ] Add optional probe plugins for [Trippy](https://trippy.rs/) / [Dublin Traceroute](https://dublin-traceroute.net/) (5-tuple flow-locked ECMP path tracing), [RFC 5357 TWAMP](https://datatracker.ietf.org/doc/html/rfc5357) / [perfSONAR `twping`](https://www.perfsonar.net/) (UDP data-plane one-way delay/jitter/loss with DSCP markings), and [Microsoft `ethr`](https://github.com/microsoft/ethr) (for Azure ExpressRoute/VM validation).
+### BKL-13: ECMP-Aware `trippy` / Paris Traceroute, UDP/TWAMP-Lite DSCP & Microsoft `ethr` Plugins — ✅ SHIPPED (Staged for Next Release)
+- **Status:** Added `udp_dataplane` ([RFC 5357 TWAMP](https://datatracker.ietf.org/doc/html/rfc5357)-style UDP echo RTT/jitter/loss with DSCP `IP_TOS`, `SO_BINDTODEVICE`, and strict FCC CAF timeout accounting), `ecmp_trace` ([Trippy](https://trippy.rs/) `--multipath-strategy paris` / constant-5-tuple `mtr --udp`), and `ethr` ([Microsoft `ethr`](https://github.com/microsoft/ethr)) to `sla_punk.probes`.
 
-### BKL-14: Passive OpenTelemetry & Reverse-Proxy `5xx` Error-Rate Log Importer
-- **Personas:** SRE, Network Engineering, Business Office (CBO)
-- **Modules:** `src/sla_punk/probes.py`, `src/sla_punk/monitor.py`, `src/sla_punk/webapp.py`
-- **Context:** Cloud/CDN/API contracts define SLA compliance via `(5xx Server Errors / Total Valid Customer Requests)` per 1-minute or 5-minute interval. Synthetic probes (`N=1` per 5 min) can miss partial brownouts or face sample-size challenges on cross-examination.
-- **Acceptance Criteria:**
-  - [ ] Ingest [OpenTelemetry](https://opentelemetry.io/) HTTP span metrics or Envoy/NGINX JSON access-log buckets (preserving vendor `cf-ray` / `x-request-id` sample IDs) to prove exact contractual 1-minute/5-minute production error rates.
+### BKL-14: Passive Production Reverse-Proxy `5xx` Error-Rate Log Importer — ✅ SHIPPED (Staged for Next Release)
+- **Status:** Added `ingest_http_access_log_jsonl()` and `sla-punk ingest-logs --contract ... --file ... --interval-minutes 5`, evaluating production JSONL request windows against `max_http_error_rate_pct` and freezing Ed25519-signed `passive_production_access_log` evidence bundles with verbatim `cf-ray`, `x-request-id`, and `x-served-by` trace IDs.
 
 ### BKL-15: Container-Native Linux Kernel `adjtimex()` (`ntp_adjtime`) Clock Reader — ✅ SHIPPED (Staged for Next Release)
 - **Status:** Implemented `read_linux_kernel_ntp_adjtime()` via stdlib `ctypes` inside `src/sla_punk/evidence.py`.

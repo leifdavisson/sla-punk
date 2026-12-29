@@ -16,7 +16,7 @@ from typing import Any
 
 import yaml
 from fastapi import FastAPI, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from jinja2 import BaseLoader, Environment
 
 from sla_punk.auth_and_mail import (
@@ -74,6 +74,7 @@ from sla_punk.security import (
     build_oidc_authorization_url,
     exchange_oidc_code_and_map_role,
     generate_pkce_pair,
+    verify_vantage_report_hmac,
 )
 from sla_punk.setup_wizard import (
     SsoConnectorSetupInput,
@@ -788,6 +789,10 @@ def create_app(
         max_warn_ntp_offset_ms=float(sys_cfg.evidence_and_retention.max_warn_ntp_offset_ms),
         min_same_interface_gap_sec=sys_cfg.scheduler.min_same_interface_gap_sec,
         raw_retention_days=sys_cfg.evidence_and_retention.raw_healthy_metrics_retention_days,
+        auto_detect_gateway_canary=(
+            sys_cfg.scheduler.local_canary.enabled
+            and sys_cfg.scheduler.local_canary.auto_detect_default_gateway
+        ),
     )
 
     @asynccontextmanager
@@ -1856,5 +1861,19 @@ def create_app(
         _require_roles(request, {UserRole.NETENG})
         db.delete_webhook_target(target_id)
         return RedirectResponse(url="/admin/webhooks", status_code=303)
+
+    @app.post("/api/v1/vantage/report")
+    async def ingest_vantage_spoke_report(request: Request) -> JSONResponse:
+        payload = await request.json()
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=422, detail="Vantage report body must be a JSON object.")
+        sig = request.headers.get("X-SLA-Punk-Signature", "")
+        shared_spoke_key = os.environ.get("SLA_PUNK_AGENT_SHARED_KEY", "").strip() or resolved_key
+        if not verify_vantage_report_hmac(payload, sig, shared_spoke_key):
+            raise HTTPException(status_code=401, detail="Invalid or missing X-SLA-Punk-Signature HMAC.")
+        if not payload.get("service_identifier") or not payload.get("vantage_id"):
+            raise HTTPException(status_code=422, detail="Missing `service_identifier` or `vantage_id`.")
+        rep_id = db.record_vantage_report(payload)
+        return JSONResponse({"status": "recorded", "report_id": rep_id}, status_code=201)
 
     return app
