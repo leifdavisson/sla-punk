@@ -11,7 +11,7 @@ import httpx
 
 from sla_punk.evidence import ArbitrationEvidenceBundle
 from sla_punk.incidents import ClaimStatus, IncidentRecord
-from sla_punk.schema import MonitoredServiceContract
+from sla_punk.schema import CreditUnit, MonitoredServiceContract
 
 
 class WebhookTargetType(StrEnum):
@@ -30,6 +30,7 @@ def _escape_prom_label(value: str) -> str:
 def render_prometheus_metrics(storage: Any) -> str:
     """Render OpenMetrics / Prometheus text exposition v0.0.4 for monitored services, probes & credits."""
     contracts = storage.list_contracts()
+    contract_map = {c.service_identifier: c for c in contracts}
     incidents = storage.list_incidents()
 
     terminal = {
@@ -39,11 +40,17 @@ def render_prometheus_metrics(storage: Any) -> str:
         ClaimStatus.CLOSED_EXCLUDED.value,
     }
     open_incidents = sum(1 for inc in incidents if inc["status"] not in terminal)
-    approved_usd = sum(
-        float(inc["approved_credit_amount"])
-        for inc in incidents
-        if inc.get("approved_credit_amount") is not None
-    )
+    approved_usd = 0.0
+    for inc in incidents:
+        if inc.get("approved_credit_amount") is None:
+            continue
+        inc_c = contract_map.get(inc["service_identifier"])
+        if inc_c is not None and (
+            inc_c.credit_rules.credit_unit == CreditUnit.SERVICE_DAYS
+            or inc_c.billing.currency.upper() != "USD"
+        ):
+            continue
+        approved_usd += float(inc["approved_credit_amount"])
 
     lines: list[str] = [
         "# HELP sla_punk_monitored_services_total Total number of active SLA contracts monitored.",

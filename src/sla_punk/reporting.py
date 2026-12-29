@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sla_punk.incidents import ClaimStatus, estimate_service_credit
-from sla_punk.schema import BillingPeriodType, MonitoredServiceContract
+from sla_punk.schema import BillingPeriodType, CreditUnit, MonitoredServiceContract
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,6 +31,8 @@ class MonthlyServiceReportRow:
     currency: str = "USD"
     estimated_credit_currency: float = 0.0
     approved_credit_currency: float = 0.0
+    approved_service_days: int = 0
+    is_service_days_unit: bool = False
     mttr_breach_count: int = 0
 
 
@@ -43,6 +45,7 @@ class MonthlyCboReport:
     total_estimated_usd: float
     total_estimated_service_days: int
     total_approved_usd: float
+    total_approved_service_days: int = 0
     totals_by_currency: dict[str, dict[str, float]] = field(default_factory=dict)
 
 
@@ -127,15 +130,24 @@ def generate_monthly_cbo_report(
             contract=contract,
         )
         curr = contract.billing.currency.upper()
-        is_days = est.eligible and est.credit_unit == "service_days"
+        is_days_contract = contract.credit_rules.credit_unit == CreditUnit.SERVICE_DAYS
+        is_days = is_days_contract or (est.eligible and est.credit_unit == "service_days")
         est_curr_amt = round(est.credit_amount, 2) if (est.eligible and not is_days) else 0.0
-        est_days = int(est.credit_amount) if is_days else 0
-        est_usd = est_curr_amt if curr == "USD" else 0.0
-        app_usd = round(approved_amt, 2) if curr == "USD" else 0.0
+        est_days = int(est.credit_amount) if (est.eligible and is_days) else 0
 
-        bucket = totals_by_currency.setdefault(curr, {"estimated": 0.0, "approved": 0.0})
-        bucket["estimated"] = round(bucket["estimated"] + est_curr_amt, 2)
-        bucket["approved"] = round(bucket["approved"] + round(approved_amt, 2), 2)
+        if is_days_contract:
+            app_days = round(approved_amt)
+            app_curr_amt = 0.0
+            app_usd = 0.0
+            est_usd = 0.0
+        else:
+            app_days = 0
+            app_curr_amt = round(approved_amt, 2)
+            est_usd = est_curr_amt if curr == "USD" else 0.0
+            app_usd = app_curr_amt if curr == "USD" else 0.0
+            bucket = totals_by_currency.setdefault(curr, {"estimated": 0.0, "approved": 0.0})
+            bucket["estimated"] = round(bucket["estimated"] + est_curr_amt, 2)
+            bucket["approved"] = round(bucket["approved"] + app_curr_amt, 2)
 
         rows.append(
             MonthlyServiceReportRow(
@@ -153,7 +165,9 @@ def generate_monthly_cbo_report(
                 approved_credit_usd=app_usd,
                 currency=curr,
                 estimated_credit_currency=est_curr_amt,
-                approved_credit_currency=round(approved_amt, 2),
+                approved_credit_currency=app_curr_amt,
+                approved_service_days=app_days,
+                is_service_days_unit=is_days_contract,
                 mttr_breach_count=mttr_breaches,
             )
         )
@@ -166,6 +180,7 @@ def generate_monthly_cbo_report(
         total_estimated_usd=round(sum(r.estimated_credit_usd for r in rows), 2),
         total_estimated_service_days=sum(r.estimated_service_days for r in rows),
         total_approved_usd=round(sum(r.approved_credit_usd for r in rows), 2),
+        total_approved_service_days=sum(r.approved_service_days for r in rows),
         totals_by_currency=totals_by_currency,
     )
 
@@ -192,6 +207,7 @@ def render_monthly_report_csv(report: MonthlyCboReport) -> str:
         "estimated_service_days",
         "approved_credit_currency",
         "approved_credit_usd",
+        "approved_service_days",
     ]
     writer = csv.DictWriter(buf, fieldnames=fieldnames)
     writer.writeheader()
@@ -216,6 +232,7 @@ def render_monthly_report_csv(report: MonthlyCboReport) -> str:
                 "estimated_service_days": row.estimated_service_days,
                 "approved_credit_currency": f"{row.approved_credit_currency:.2f}",
                 "approved_credit_usd": f"{row.approved_credit_usd:.2f}",
+                "approved_service_days": row.approved_service_days,
             }
         )
     return buf.getvalue()

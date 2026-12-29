@@ -63,6 +63,7 @@ from sla_punk.scheduler import compute_staggered_offsets, parse_ics_maintenance_
 from sla_punk.schema import (
     ClockStartsOn,
     ContractImportError,
+    CreditUnit,
     MonitoredServiceContract,
     resolve_bundled_path,
     resolve_system_config,
@@ -192,6 +193,9 @@ _DASHBOARD_TMPL = """
   <div class="card">
     <div style="color:#64748b;font-size:0.8rem;font-weight:600;text-transform:uppercase;">Approved Credits (CBO)</div>
     <div style="font-size:1.75rem;font-weight:700;color:#047857;">${{ "%.2f"|format(total_approved_usd) }}</div>
+    {% if total_approved_service_days > 0 %}
+      <div style="font-size:0.8rem;color:#64748b;">+ {{ total_approved_service_days }} service days</div>
+    {% endif %}
   </div>
 </div>
 
@@ -984,9 +988,17 @@ def create_app(
             )
 
         raw_app = inc_row.get("approved_credit_amount")
+        is_service_days_contract = (
+            contract is not None and contract.credit_rules.credit_unit == CreditUnit.SERVICE_DAYS
+        )
+        approved_days = 0
         if raw_app is None:
             approved_display = "—"
             approved_usd = 0.0
+        elif is_service_days_contract:
+            approved_days = round(float(raw_app))
+            approved_usd = 0.0
+            approved_display = f"{approved_days:g} service days"
         elif curr == "USD":
             approved_usd = float(raw_app)
             approved_display = f"${approved_usd:,.2f}"
@@ -1001,6 +1013,7 @@ def create_app(
             "est_usd": est_usd,
             "est_days": est_days,
             "approved_usd": approved_usd,
+            "approved_days": approved_days,
             "credit_display": credit_display,
             "approved_display": approved_display,
             "urgent_ticket_open": urgent,
@@ -1079,6 +1092,7 @@ def create_app(
         total_est_usd = sum(r["est_usd"] for r in incident_rows)
         total_days = sum(r["est_days"] for r in incident_rows)
         total_approved = sum(float(r["approved_usd"]) for r in incident_rows)
+        total_approved_days = sum(int(r["approved_days"]) for r in incident_rows)
 
         return _render_page(
             jinja_env,
@@ -1096,6 +1110,7 @@ def create_app(
             total_estimated_usd=total_est_usd,
             total_service_days=int(total_days),
             total_approved_usd=total_approved,
+            total_approved_service_days=total_approved_days,
         )
 
     def _render_import_page(
@@ -1527,6 +1542,9 @@ def create_app(
         <strong>Total Estimated Credit (USD):</strong> ${{ "%.2f"|format(report.total_estimated_usd) }} |
         <strong>Estimated Service Days:</strong> {{ report.total_estimated_service_days }} |
         <strong>Total Approved (USD):</strong> ${{ "%.2f"|format(report.total_approved_usd) }}
+        {% if report.total_approved_service_days > 0 %}
+          | <strong>Approved Service Days:</strong> {{ report.total_approved_service_days }} days
+        {% endif %}
         {% for curr_code, bucket in report.totals_by_currency.items() if curr_code != "USD" %}
           | <strong>{{ curr_code }} Subtotals:</strong> Est. {{ "{:,.2f}".format(bucket.estimated) }} {{ curr_code }} / Approved {{ "{:,.2f}".format(bucket.approved) }} {{ curr_code }}
         {% endfor %}
@@ -1555,7 +1573,7 @@ def create_app(
               <td>{{ "%.1f"|format(r.claimable_downtime_minutes) }}</td>
               <td>{{ "%.1f"|format(r.excluded_downtime_minutes) }}</td>
               <td>
-                {% if r.estimated_service_days > 0 %}
+                {% if r.is_service_days_unit %}
                   {{ r.estimated_service_days }} days
                 {% elif r.currency == "USD" %}
                   ${{ "%.2f"|format(r.estimated_credit_usd) }}
@@ -1564,7 +1582,9 @@ def create_app(
                 {% endif %}
               </td>
               <td>
-                {% if r.currency == "USD" %}
+                {% if r.is_service_days_unit %}
+                  {{ r.approved_service_days }} days
+                {% elif r.currency == "USD" %}
                   ${{ "%.2f"|format(r.approved_credit_usd) }}
                 {% else %}
                   {{ "{:,.2f}".format(r.approved_credit_currency) }} {{ r.currency }}

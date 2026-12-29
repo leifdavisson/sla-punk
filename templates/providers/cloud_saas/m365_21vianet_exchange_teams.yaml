@@ -21,7 +21,7 @@ monitored_service:
     heavy_probes: []
     http_config:
       method: "GET"
-      expected_status_codes: [200]
+      expected_status_codes: [200, 301, 302]
       capture_response_headers: ["request-id", "x-feserver"]
   sla_targets:
     availability_pct: 99.9

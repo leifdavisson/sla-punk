@@ -22,12 +22,16 @@ monitored_service:
       status_page_feed_url: "https://status.cloud.google.com/en/feed.atom"
   sla_targets:
     availability_pct: 99.99
+    min_continuous_outage_minutes: 1.0 # "Downtime Period" requires >= 1 consecutive minute of Downtime
   credit_rules:
     clock_starts_on: "outage_start"
     credit_issuance: "manual_claim"
     credit_unit: "pct_mrc"
     claim_window_days: 60
     monthly_credit_cap_pct: 100
+    required_claim_fields:
+      - "GCP Project ID, affected Region/Zones, and Billing Account ID"
+      - "Log files / monitoring data showing exact UTC dates and times of Downtime Periods (>= 1 consecutive min)"
     credit_tiers:
       - uptime_below_pct: 99.99
         credit_value: 10

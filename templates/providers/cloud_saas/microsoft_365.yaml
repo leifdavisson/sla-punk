@@ -17,7 +17,7 @@ monitored_service:
     heavy_probes: []
     http_config:
       method: "GET"
-      expected_status_codes: [200]
+      expected_status_codes: [200, 301, 302]
       capture_response_headers: ["request-id", "x-feserver"]
   sla_targets:
     availability_pct: 99.9
@@ -25,8 +25,14 @@ monitored_service:
     clock_starts_on: "outage_start"
     credit_issuance: "manual_claim"
     credit_unit: "pct_mrc"
-    claim_window_days: 30 # Strict 1-month post-billing-month deadline!
+    claim_deadline_anchor: "end_of_following_month" # End of calendar month following Incident month
+    claim_window_days: 31
     monthly_credit_cap_pct: 100
+    required_claim_fields:
+      - "Detailed description of the Incident"
+      - "Dates, UTC times, and duration of Downtime"
+      - "Number and location(s) of affected users (user-minutes calculation)"
+      - "Affected Microsoft 365 workload & Tenant ID (request-id / x-feserver headers)"
     credit_tiers:
       - uptime_below_pct: 99.9
         credit_value: 25
