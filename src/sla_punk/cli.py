@@ -9,6 +9,7 @@ import getpass
 import os
 import sys
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -21,7 +22,8 @@ from sla_punk.evidence import (
 )
 from sla_punk.monitor import evaluate_probe_against_sla_targets
 from sla_punk.probes import get_probe_plugin
-from sla_punk.scheduler import compute_staggered_offsets
+from sla_punk.reporting import prune_and_rollup_raw_metrics
+from sla_punk.scheduler import compute_staggered_offsets, parse_ics_maintenance_windows
 from sla_punk.schema import (
     ContractImportError,
     MonitoredServiceContract,
@@ -33,7 +35,7 @@ from sla_punk.setup_wizard import (
     SsoProviderType,
     configure_sso_and_provision_sla,
 )
-from sla_punk.storage import SqliteStorageEngine
+from sla_punk.storage import create_storage_engine
 
 
 def _collect_yaml_files(target: Path) -> list[Path]:
@@ -89,7 +91,7 @@ async def _execute_contract_probes(
     include_heavy: bool = False,
     plugins_dir: Path | None = None,
 ) -> int:
-    db = SqliteStorageEngine(db_path)
+    db = create_storage_engine(db_path=db_path)
     db.init_schema()
     db.upsert_contract(contract)
 
@@ -135,7 +137,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="SLA PUNK — Service, Circuit, SSO, Website & API SLA Notifier CLI.",
         epilog=LEGAL_EVIDENTIARY_NOTICE,
     )
-    parser.add_argument("--version", action="version", version="sla-punk 0.1.0")
+    parser.add_argument("--version", action="version", version="sla-punk 0.2.0")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_val = sub.add_parser("validate", help="Validate a contract YAML file or directory of presets.")
@@ -194,6 +196,35 @@ def build_parser() -> argparse.ArgumentParser:
     p_exp.add_argument("--out-dir", type=Path, default=Path("data/exports"))
     p_exp.add_argument("--db", type=Path, default=Path("data/slapunk.sqlite3"))
 
+    p_maint = sub.add_parser(
+        "maintenance",
+        help="Manage scheduled maintenance windows (.ics import, add, list, delete) and metric pruning.",
+    )
+    maint_sub = p_maint.add_subparsers(dest="maint_cmd", required=True)
+
+    p_mlist = maint_sub.add_parser("list", help="List scheduled maintenance windows.")
+    p_mlist.add_argument("--db", type=Path, default=Path("data/slapunk.sqlite3"))
+
+    p_madd = maint_sub.add_parser("add", help="Schedule a new maintenance window in UTC.")
+    p_madd.add_argument("--service-id", default="*", help="Service identifier or '*' for all services.")
+    p_madd.add_argument("--start", required=True, help="Start timestamp in ISO-8601 UTC (e.g., 2026-12-31T01:00:00Z).")
+    p_madd.add_argument("--end", required=True, help="End timestamp in ISO-8601 UTC (e.g., 2026-12-31T03:00:00Z).")
+    p_madd.add_argument("--reason", default="Scheduled Maintenance", help="Carrier/CHG maintenance summary.")
+    p_madd.add_argument("--db", type=Path, default=Path("data/slapunk.sqlite3"))
+
+    p_mdel = maint_sub.add_parser("delete", help="Delete a maintenance window by window_id.")
+    p_mdel.add_argument("--window-id", required=True)
+    p_mdel.add_argument("--db", type=Path, default=Path("data/slapunk.sqlite3"))
+
+    p_mics = maint_sub.add_parser("import-ics", help="Import carrier maintenance windows from an RFC 5545 .ics file.")
+    p_mics.add_argument("--file", type=Path, required=True, help="Path to .ics calendar file.")
+    p_mics.add_argument("--service-id", default="*", help="Service identifier or '*' for global maintenance.")
+    p_mics.add_argument("--db", type=Path, default=Path("data/slapunk.sqlite3"))
+
+    p_mprune = maint_sub.add_parser("prune", help="Roll up and prune raw probe_metrics older than N days.")
+    p_mprune.add_argument("--retention-days", type=int, default=90)
+    p_mprune.add_argument("--db", type=Path, default=Path("data/slapunk.sqlite3"))
+
     p_daemon = sub.add_parser("daemon", help="Run SLA PUNK Web UI & background probe daemon.")
     daemon_sub = p_daemon.add_subparsers(dest="daemon_cmd", required=True)
     p_dstart = daemon_sub.add_parser("start", help="Start FastAPI Web UI & probe engine.")
@@ -231,7 +262,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
         print(hash_break_glass_password(pw))
         return 0
     if args.command == "delete":
-        db = SqliteStorageEngine(args.db)
+        db = create_storage_engine(db_path=args.db)
         db.init_schema()
         if db.delete_contract(args.service_id):
             print(f"[DELETED] Removed contract `{args.service_id}` from active monitoring.")
@@ -259,7 +290,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
         return worst_rc
     if args.command == "setup-sso":
         key = os.environ.get("SLA_PUNK_MASTER_KEY") or generate_master_key()
-        db = SqliteStorageEngine(args.db)
+        db = create_storage_engine(db_path=args.db)
         db.init_schema()
         out_path = configure_sso_and_provision_sla(
             setup_input=SsoConnectorSetupInput(
@@ -278,7 +309,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
         print(f"SSO connector `{args.provider}` saved. Auto-SLA contract: {out_path}")
         return 0
     if args.command == "verify-evidence":
-        db = SqliteStorageEngine(args.db)
+        db = create_storage_engine(db_path=args.db)
         db.init_schema()
         bundles = db.list_evidence_bundles(args.incident_id)
         if not bundles:
@@ -290,7 +321,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
         print(f"[TAMPERED] Incident {args.incident_id}: SHA-256 chain verification FAILED!", file=sys.stderr)
         return 2
     if args.command == "export-evidence":
-        db = SqliteStorageEngine(args.db)
+        db = create_storage_engine(db_path=args.db)
         db.init_schema()
         inc_row = db.get_incident(args.incident_id)
         if inc_row is None:
@@ -319,6 +350,49 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
             return 2
         print(f"[EXPORTED] {zip_path} (SHA-256 chain verified, contract_sha256={contract_sha})")
         return 0
+    if args.command == "maintenance":
+        db = create_storage_engine(db_path=args.db)
+        db.init_schema()
+        if args.maint_cmd == "list":
+            rows = db.list_maintenance_windows()
+            for r in rows:
+                print(
+                    f"[{r['window_id']}] service={r['service_identifier']} | "
+                    f"{r['start_utc']} -> {r['end_utc']} | {r['reason']}"
+                )
+            print(f"Total maintenance windows: {len(rows)}")
+            return 0
+        if args.maint_cmd == "add":
+            s_dt = datetime.fromisoformat(args.start).astimezone(UTC)
+            e_dt = datetime.fromisoformat(args.end).astimezone(UTC)
+            wid = db.add_maintenance_window(args.service_id, s_dt, e_dt, reason=args.reason, created_by="cli")
+            print(f"[ADDED] Maintenance window {wid} ({args.service_id}): {s_dt.isoformat()} -> {e_dt.isoformat()}")
+            return 0
+        if args.maint_cmd == "delete":
+            if db.delete_maintenance_window(args.window_id):
+                print(f"[DELETED] Maintenance window {args.window_id}")
+                return 0
+            print(f"[NOT FOUND] Maintenance window {args.window_id}", file=sys.stderr)
+            return 1
+        if args.maint_cmd == "import-ics":
+            parsed_wins = parse_ics_maintenance_windows(
+                args.file.read_text(encoding="utf-8"),
+                default_service_id=args.service_id,
+            )
+            if not parsed_wins:
+                print(f"No valid VEVENT maintenance blocks found in {args.file}", file=sys.stderr)
+                return 1
+            for w in parsed_wins:
+                wid = db.add_maintenance_window(w.service_id, w.start_utc, w.end_utc, reason=w.reason, created_by="cli-ics")
+                print(f"[IMPORTED] {wid} ({w.service_id}): {w.start_utc.isoformat()} -> {w.end_utc.isoformat()} | {w.reason}")
+            return 0
+        if args.maint_cmd == "prune":
+            stats = prune_and_rollup_raw_metrics(db, raw_retention_days=args.retention_days)
+            print(
+                f"[PRUNED] Rolled up {stats['rollup_buckets_written']} hourly bucket(s); "
+                f"deleted {stats['pruned_raw_rows']} raw probe row(s) older than {args.retention_days} days."
+            )
+            return 0
     if args.command == "daemon" and args.daemon_cmd == "start":
         import uvicorn
 

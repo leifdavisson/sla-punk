@@ -9,6 +9,7 @@ import time
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
+from typing import Any
 
 import httpx
 
@@ -19,6 +20,11 @@ from sla_punk.evidence import (
     current_vantage_hostname,
     freeze_evidence_bundle,
     read_local_ntp_status,
+)
+from sla_punk.exporters import (
+    WebhookTargetType,
+    build_webhook_payload,
+    dispatch_webhook_with_retry,
 )
 from sla_punk.incidents import (
     IncidentRecord,
@@ -36,6 +42,7 @@ from sla_punk.notifications import (
     send_via_m365_graph,
 )
 from sla_punk.probes import ProbePlugin, ProbeResult, get_probe_plugin
+from sla_punk.reporting import prune_and_rollup_raw_metrics
 from sla_punk.scheduler import (
     MaintenanceWindow,
     NicProbeLockRegistry,
@@ -45,7 +52,6 @@ from sla_punk.scheduler import (
     is_in_maintenance_window,
 )
 from sla_punk.schema import MonitoredServiceContract, ServiceCategory
-from sla_punk.storage import SqliteStorageEngine
 
 _STAGE2_PROBES = {"mtr", "status_page_feed"}
 _CIRCUIT_CATEGORIES = {ServiceCategory.ISP_CIRCUIT, ServiceCategory.PRIVATE_CIRCUIT}
@@ -165,7 +171,7 @@ class AutomaticSlaMonitor:
 
     def __init__(
         self,
-        storage: SqliteStorageEngine,
+        storage: Any,
         master_key: str,
         maintenance_windows: list[MaintenanceWindow] | None = None,
         probe_resolver: Callable[[str], ProbePlugin] | None = None,
@@ -174,6 +180,7 @@ class AutomaticSlaMonitor:
         merge_flapping_window_sec: int = 900,
         max_warn_ntp_offset_ms: float = 250.0,
         min_same_interface_gap_sec: int = 15,
+        raw_retention_days: int = 90,
     ) -> None:
         self.storage = storage
         self.master_key = master_key
@@ -184,12 +191,28 @@ class AutomaticSlaMonitor:
         self.merge_flapping_window_sec = merge_flapping_window_sec
         self.max_warn_ntp_offset_ms = max_warn_ntp_offset_ms
         self.min_same_interface_gap_sec = min_same_interface_gap_sec
+        self.raw_retention_days = raw_retention_days
         self._nic_locks = NicProbeLockRegistry()
         self._trackers: dict[str, IncidentTracker] = {}
         self._staged_logs: dict[str, list[str]] = {}
+        self._last_healthy_log: dict[str, str] = {}
         self._sent_reminder_keys: set[tuple[str, str]] = set()
         self._stop_event = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
+
+    def _active_maintenance_windows(self) -> list[MaintenanceWindow]:
+        combined = list(self.maintenance_windows)
+        if hasattr(self.storage, "list_maintenance_windows"):
+            for row in self.storage.list_maintenance_windows():
+                combined.append(
+                    MaintenanceWindow(
+                        service_id=str(row["service_identifier"]),
+                        start_utc=datetime.fromisoformat(str(row["start_utc"])),
+                        end_utc=datetime.fromisoformat(str(row["end_utc"])),
+                        reason=str(row.get("reason") or ""),
+                    )
+                )
+        return combined
 
     def _tracker_for(self, contract: MonitoredServiceContract) -> IncidentTracker:
         sid = contract.service_identifier
@@ -278,6 +301,50 @@ class AutomaticSlaMonitor:
             raw_atts = [(att.filename, att.content) for att in pkg.attachments]
             await self._send_email_via_active_relay(pkg.recipients, pkg.subject, pkg.body_html, raw_atts)
 
+    async def _dispatch_webhooks_for_incident(
+        self,
+        contract: MonitoredServiceContract,
+        incident: IncidentRecord,
+        event_state: str = "breach",
+    ) -> None:
+        if not hasattr(self.storage, "list_webhook_targets"):
+            return
+        targets = self.storage.list_webhook_targets(only_enabled=True)
+        if not targets:
+            return
+
+        monthly_uptime = max(0.0, 100.0 - (incident.downtime_minutes / 43200.0) * 100.0)
+        credit_est = estimate_service_credit(
+            incident.downtime_minutes,
+            monthly_uptime,
+            contract,
+            single_incident_minutes=incident.downtime_minutes,
+        )
+        if not credit_est.eligible:
+            credit_str = "Best-Effort / $0.00"
+        elif credit_est.credit_unit == "service_days":
+            credit_str = f"{credit_est.credit_amount:g} service days"
+        else:
+            credit_str = f"${credit_est.credit_amount:,.2f} {credit_est.credit_unit}"
+
+        for row in targets:
+            url = decrypt_secret(row["encrypted_url"], self.master_key)
+            rkey = (
+                decrypt_secret(row["encrypted_routing_key"], self.master_key)
+                if row.get("encrypted_routing_key")
+                else None
+            )
+            ttype = WebhookTargetType(row["target_type"])
+            payload = build_webhook_payload(
+                target_type=ttype,
+                contract=contract,
+                incident=incident,
+                estimated_credit_str=credit_str,
+                routing_key=rkey,
+                event_state=event_state,
+            )
+            await dispatch_webhook_with_retry(url, payload, max_attempts=2, transport=self._http_transport)
+
     def _freeze_and_store_incident_bundle(
         self,
         contract: MonitoredServiceContract,
@@ -317,7 +384,7 @@ class AutomaticSlaMonitor:
 
         ts = now_utc or datetime.now(UTC)
         sid = contract.service_identifier
-        if is_in_maintenance_window(sid, ts, self.maintenance_windows):
+        if is_in_maintenance_window(sid, ts, self._active_maintenance_windows()):
             return "maintenance_skipped"
 
         routine_probes, escalation_probes = select_routine_and_escalation_probes(contract)
@@ -327,6 +394,7 @@ class AutomaticSlaMonitor:
 
         cycle_healthy = True
         cycle_logs: list[str] = []
+        healthy_cycle_logs: list[str] = []
 
         # Stage 1: Routine lightweight probes serialized per NIC
         async with self._nic_locks.acquire(nic):
@@ -334,11 +402,15 @@ class AutomaticSlaMonitor:
                 res = await self._resolve_probe(p_name).execute(target, source_binding=nic, **http_opts)
                 self.storage.record_probe_result(sid, res)
                 passed, violations = evaluate_probe_against_sla_targets(res, contract)
+                cmd_note = f" (cmd: {res.executed_command})" if res.executed_command else ""
                 if not passed:
                     cycle_healthy = False
-                    cmd_note = f" (cmd: {res.executed_command})" if res.executed_command else ""
                     cycle_logs.append(
                         f"[{ts.isoformat()}] {p_name}{cmd_note} SLA violation: {'; '.join(violations)}\n{res.raw_output}"
+                    )
+                else:
+                    healthy_cycle_logs.append(
+                        f"[{ts.isoformat()}] {p_name}{cmd_note} healthy:\n{res.raw_output}"
                     )
 
         if cycle_healthy and contract.sla_targets.max_http_error_rate_pct is not None:
@@ -390,22 +462,39 @@ class AutomaticSlaMonitor:
 
             self.storage.upsert_incident(inc, now_utc=ts, contract=contract)
             logs_to_freeze = self._staged_logs.pop(sid, []) or cycle_logs
+            if not had_active_incident and sid in self._last_healthy_log:
+                logs_to_freeze = [
+                    f"[Pre-Outage Healthy Bookend]\n{self._last_healthy_log.pop(sid)}",
+                    *logs_to_freeze,
+                ]
             self._freeze_and_store_incident_bundle(contract, inc, logs_to_freeze, ts)
 
             if not had_active_incident:
                 all_bundles = self.storage.list_evidence_bundles(inc.incident_id)
                 await self._dispatch_packages_via_active_relay(contract, inc, all_bundles)
+                await self._dispatch_webhooks_for_incident(contract, inc, event_state="breach")
             return "incident_open"
 
         # Stage 1 passed all SLA targets -> clear unused staging buffer or advance healthy recovery
         inc_after_ok = tracker.observe(sid, probe_succeeded=True, timestamp_utc=ts)
         if inc_after_ok is None:
             self._staged_logs.pop(sid, None)
+            if healthy_cycle_logs:
+                self._last_healthy_log[sid] = "\n".join(healthy_cycle_logs)
             return "healthy"
 
         self.storage.upsert_incident(inc_after_ok, now_utc=ts, contract=contract)
         if inc_after_ok.resolved_at_utc is not None:
             self._staged_logs.pop(sid, None)
+            recovery_summary = "\n".join(healthy_cycle_logs) or f"[{ts.isoformat()}] Recovery confirmed."
+            self._last_healthy_log[sid] = recovery_summary
+            self._freeze_and_store_incident_bundle(
+                contract,
+                inc_after_ok,
+                [f"[Post-Outage Recovery Bookend]\n{recovery_summary}"],
+                ts,
+            )
+            await self._dispatch_webhooks_for_incident(contract, inc_after_ok, event_state="resolved")
             return "incident_resolved"
         return "incident_open"
 
@@ -424,7 +513,7 @@ class AutomaticSlaMonitor:
 
         ts = now_utc or datetime.now(UTC)
         sid = contract.service_identifier
-        if is_in_maintenance_window(sid, ts, self.maintenance_windows):
+        if is_in_maintenance_window(sid, ts, self._active_maintenance_windows()):
             return "maintenance_skipped"
 
         target = contract.probe_config.target
@@ -491,11 +580,20 @@ class AutomaticSlaMonitor:
     async def _loop(self, poll_tick_sec: float = 5.0) -> None:
         next_due: dict[tuple[str, bool], float] = {}
         boot_mono = time.monotonic()
+        last_prune_mono = -86400.0
 
         while not self._stop_event.is_set():
             now_utc = datetime.now(UTC)
             now_mono = time.monotonic()
             self.storage.record_heartbeat(now_utc)
+
+            if now_mono - last_prune_mono >= 86400.0:
+                last_prune_mono = now_mono
+                prune_and_rollup_raw_metrics(
+                    self.storage,
+                    now_utc=now_utc,
+                    raw_retention_days=self.raw_retention_days,
+                )
 
             contracts = self.storage.list_contracts()
             contract_map = {c.service_identifier: c for c in contracts}

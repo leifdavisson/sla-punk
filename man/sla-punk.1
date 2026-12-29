@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: AGPL-3.0-or-later
 .\" Manual page for sla-punk(1)
-.TH SLA-PUNK 1 "December 2026" "sla-punk 0.1.0" "SLA PUNK System Administration Manual"
+.TH SLA-PUNK 1 "December 2026" "sla-punk 0.2.0" "SLA PUNK System Administration Manual"
 .SH NAME
 sla\-punk \- contract\-driven circuit, cloud, SSO, website, and API SLA compliance monitor and tamper\-evident arbitration CLI
 .SH SYNOPSIS
@@ -71,6 +71,10 @@ sla\-punk \- contract\-driven circuit, cloud, SSO, website, and API SLA complian
 .IR dir ]
 .RB [ \-\-db
 .IR sqlite_file ]
+.br
+.B sla\-punk maintenance
+.RI { list | add | delete | import\-ics | prune }
+.RI [ options ]
 .br
 .B sla\-punk daemon start
 .RB [ \-\-host
@@ -204,6 +208,18 @@ and
 verifiable on any POSIX system via
 .BR "sha256sum \-c sha256sums.txt" .
 .TP
+.B maintenance
+Manage scheduled carrier/cloud maintenance windows and 90\-day metric rollups:
+.BR "maintenance list" ,
+.BR "maintenance add \-\-service\-id " "\fIid\fR" " \-\-start " "\fIutc\fR" " \-\-end " "\fIutc\fR" ,
+.BR "maintenance delete \-\-window\-id " "\fImw_id\fR" ,
+.BR "maintenance import\-ics \-\-file " "\fIcalendar.ics\fR"
+(ingests RFC 5545
+.B VEVENT
+blocks), and
+.BR "maintenance prune \-\-retention\-days " "\fI90\fR"
+(aggregates old raw pings into hourly rollups while preserving 7\-year arbitration evidence).
+.TP
 .B daemon start
 Launch the FastAPI Operations & Credit Recovery Web UI alongside the two\-stage background
 .B AutomaticSlaMonitor
@@ -224,6 +240,15 @@ during local template development.
 .B SLA_PUNK_DB_PATH
 Override default SQLite database path (default:
 .IR data/slapunk.sqlite3 ).
+.TP
+.B DATABASE_URL
+Optional PostgreSQL 19 connection URI
+.RI ( postgresql://user:pass@host:5432/dbname ).
+When set,
+.B sla\-punk
+persists all tables and PL/pgSQL append\-only evidence triggers in PostgreSQL via
+.B psycopg
+instead of SQLite.
 .TP
 .B SLA_PUNK_ENFORCE_AUTH
 Set to

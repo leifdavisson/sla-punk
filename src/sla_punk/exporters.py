@@ -11,7 +11,6 @@ import httpx
 
 from sla_punk.incidents import ClaimStatus, IncidentRecord
 from sla_punk.schema import MonitoredServiceContract
-from sla_punk.storage import SqliteStorageEngine
 
 
 class WebhookTargetType(StrEnum):
@@ -19,13 +18,14 @@ class WebhookTargetType(StrEnum):
     MICROSOFT_TEAMS = "microsoft_teams"
     PAGERDUTY = "pagerduty"
     LIBRENMS = "librenms"
+    UPTIME_KUMA = "uptime_kuma"
 
 
 def _escape_prom_label(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
 
 
-def render_prometheus_metrics(storage: SqliteStorageEngine) -> str:
+def render_prometheus_metrics(storage: Any) -> str:
     """Render OpenMetrics / Prometheus text exposition v0.0.4 for monitored services, probes & credits."""
     contracts = storage.list_contracts()
     incidents = storage.list_incidents()
@@ -84,13 +84,25 @@ def build_webhook_payload(
     incident: IncidentRecord,
     estimated_credit_str: str,
     routing_key: str | None = None,
+    event_state: str = "breach",
 ) -> dict[str, Any]:
-    """Serialize an SLA breach into Slack, Microsoft Teams, PagerDuty Events v2, or LibreNMS webhook format."""
+    """Serialize an SLA breach or recovery into Slack, Teams, PagerDuty v2, LibreNMS, or Uptime Kuma format."""
+    is_resolved = event_state == "resolved"
+    state_label = "SLA Recovered" if is_resolved else "SLA Breach"
     summary = (
-        f"[SLA PUNK] {contract.name} ({contract.service_identifier}) SLA Breach — "
+        f"[SLA PUNK] {contract.name} ({contract.service_identifier}) {state_label} — "
         f"Provider: {contract.provider} | Duration: {incident.downtime_minutes:.1f}m | "
         f"Est. Credit: {estimated_credit_str}"
     )
+
+    if target_type == WebhookTargetType.UPTIME_KUMA:
+        return {
+            "status": "up" if is_resolved else "down",
+            "msg": summary,
+            "ping": "",
+            "incident_id": incident.incident_id,
+            "service_identifier": contract.service_identifier,
+        }
 
     if target_type == WebhookTargetType.SLACK:
         return {
@@ -107,21 +119,21 @@ def build_webhook_payload(
         return {
             "@type": "MessageCard",
             "@context": "https://schema.org/extensions",
-            "themeColor": "B91C1C",
+            "themeColor": "047857" if is_resolved else "B91C1C",
             "summary": summary,
-            "title": f"SLA PUNK Breach — {contract.name}",
+            "title": f"SLA PUNK {state_label} — {contract.name}",
             "text": summary,
         }
 
     if target_type == WebhookTargetType.PAGERDUTY:
         return {
             "routing_key": routing_key or "",
-            "event_action": "trigger",
+            "event_action": "resolve" if is_resolved else "trigger",
             "dedup_key": incident.incident_id,
             "payload": {
                 "summary": summary,
                 "source": contract.service_identifier,
-                "severity": "critical",
+                "severity": "info" if is_resolved else "critical",
                 "custom_details": {
                     "provider": contract.provider,
                     "estimated_credit": estimated_credit_str,
@@ -132,7 +144,7 @@ def build_webhook_payload(
 
     return {
         "source": "sla-punk",
-        "event": "sla_breach",
+        "event": "sla_recovered" if is_resolved else "sla_breach",
         "incident_id": incident.incident_id,
         "service_identifier": contract.service_identifier,
         "service_name": contract.name,

@@ -10,20 +10,32 @@ and all releases are distributed under the [GNU Affero General Public License v3
 
 ## [Unreleased]
 
+### Planned
+- See [BACKLOG.md](./BACKLOG.md) for prioritized `v0.3.0` (CBO Financial Precision & ITSM Ticketing Sync) and `v1.0.0` (Multi-Vantage mTLS Agents & RFC 3161 Trusted Timestamping) items.
+
+---
+
+## [0.2.0] - 2026-12-28
+
 ### Added
-- `sla-punk hash-password` CLI subcommand (with interactive hidden password prompt fallback) and `man/sla-punk.1` documentation for generating RFC 7914 `scrypt` `SLA_PUNK_BREAKGLASS_PASSWORD_HASH` values.
-- Full headless [Playwright](https://playwright.dev/python/) Chromium end-to-end browser test suite (`tests/e2e/test_playwright_browser_and_cli_tooling.py`) exercising offline Break-Glass authentication, Copy/Paste BYO-LLM contract import, live HTTP probing, breach logging, claim approval, SHA-256 Arbitration ZIP verification, CSV report download, and the Punk Zine landing site in CI.
-- Post-`v0.1.0` engineering & feature roadmap (`docs/next-steps-and-roadmap.md`).
+- **[PostgreSQL 19](https://www.postgresql.org/) Persistence Engine (`sla_punk.storage.PostgresStorageEngine`):**
+  - Full `DATABASE_URL` (`postgresql://` / `postgresql+psycopg://`) adapter via [`psycopg`](https://www.psycopg.org/psycopg3/) with `slapunk_enforce_append_only()` PL/pgSQL `BEFORE UPDATE OR DELETE` triggers on `arbitration_evidence` and `incident_audit_log`, routed automatically via `create_storage_engine()` alongside zero-dependency [SQLite](https://www.sqlite.org/).
+- **Maintenance Window Manager & RFC 5545 `.ics` Calendar Ingestion (`/admin/maintenance`, `sla-punk maintenance`):**
+  - Persistent `maintenance_windows` table dynamically polled by `AutomaticSlaMonitor`, zero-dependency RFC 5545 `VEVENT` iCalendar parser (`parse_ics_maintenance_windows`), `/admin/maintenance` Web UI, and `sla-punk maintenance {list,add,delete,import-ics,prune}` CLI commands.
+- **Automated Daily 90-Day Metric Rollup Worker:**
+  - Scheduled `prune_and_rollup_raw_metrics()` every 24 hours inside `AutomaticSlaMonitor._loop` (compacting raw `probe_metrics` >90d into 2-year `probe_hourly_rollups` while preserving 7-year arbitration bundles) plus manual `sla-punk maintenance prune`.
+- **Encrypted Outbound Webhooks UI, Auto-Dispatch & [Uptime Kuma](https://github.com/louislam/uptime-kuma) Push Support (`/admin/webhooks`, `sla_punk.exporters`):**
+  - Fernet-encrypted `webhook_targets` persistence and `/admin/webhooks` management page supporting **Slack**, **Microsoft Teams**, **[PagerDuty Events v2](https://developer.pagerduty.com/docs/events-api-v2-overview/)**, **[LibreNMS](https://www.librenms.org/)**, and **Uptime Kuma Push Monitors** (`status=down` on breach, `status=up` on recovery), automatically dispatched by `AutomaticSlaMonitor`.
+- **Healthy Bookend Arbitration Proofs & First-Boot Break-Glass Password Rotation:**
+  - Freezes `[Pre-Outage Healthy Bookend]` immediately before Failure #1 and appends a `[Post-Outage Recovery Bookend]` SHA-256 bundle on restoration for airtight outage-window boundary proof.
+  - Wired `security.break_glass_admin.require_password_rotation_on_first_boot` (`POST /admin/security/rotate-break-glass`) and added `sla-punk hash-password` CLI subcommand.
+- **Headless [Playwright](https://playwright.dev/python/) Chromium Browser E2E Suite:**
+  - Automated real-browser verification (`tests/e2e/test_playwright_browser_and_cli_tooling.py`) wired into `.github/workflows/ci.yml`.
 
 ### Fixed
-- Removed render-blocking external internet CDN `<script>` tags from the Operations Portal layout so the Web UI loads instantaneously on local LANs during complete WAN blackouts with zero external network requests.
-- Updated `sla-punk schedule preview` and `sla-punk probe run` to support multi-SKU `monitored_services:` YAML bundles and fenced LLM pastes consistently with `sla-punk validate`.
+- Removed render-blocking external internet CDN `<script>` tags from the Operations Portal layout so the Web UI loads instantaneously on local LANs during complete WAN blackouts (`0` external network requests).
+- Updated `sla-punk schedule preview` and `sla-punk probe run` to support multi-SKU `monitored_services:` YAML bundles and fenced LLM pastes.
 - Fixed Copy button visual feedback fallback on `/contracts/new` when browser `navigator.clipboard.writeText` permission is restricted, styled `401` Break-Glass login errors inline, and synced `29 Provider Presets` counts across the empty Dashboard state and `docs/index.html`.
-
-### Planned
-- PostgreSQL 19 async driver pooling (`psycopg[binary]`) parity tests alongside the built-in zero-dependency [SQLite](https://www.sqlite.org/) engine.
-- Custom fiscal billing-cycle anchor windowing (`billing.billing_cycle_anchor_day` and `rolling_30d_prior_to_incident` PAYG window calculator) in `reporting.py`.
-- Dedicated Mean Time To Repair (`sla_targets.mttr_hours`) escalation credit calculator for fiber-cut contracts with standalone MTTR schedules.
 
 ---
 

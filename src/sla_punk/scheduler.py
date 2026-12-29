@@ -4,11 +4,12 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections import defaultdict
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import StrEnum
 
 from sla_punk.schema import MonitoredServiceContract, SlaTierMode
@@ -143,3 +144,80 @@ def classify_outage_cause(
     if canary_reachable is False:
         return OutageCause.LOCAL_FAULT_SUSPECTED
     return OutageCause.EXTERNAL_PROVIDER_BREACH
+
+
+_ICS_COMPACT_UTC_RE = re.compile(
+    r"^(?P<y>\d{4})(?P<m>\d{2})(?P<d>\d{2})T(?P<hh>\d{2})(?P<mm>\d{2})(?P<ss>\d{2})(?P<z>Z)?$"
+)
+
+
+def _parse_ics_timestamp(raw_val: str) -> datetime:
+    cleaned = raw_val.strip()
+    m = _ICS_COMPACT_UTC_RE.match(cleaned)
+    if m:
+        return datetime(
+            int(m.group("y")),
+            int(m.group("m")),
+            int(m.group("d")),
+            int(m.group("hh")),
+            int(m.group("mm")),
+            int(m.group("ss")),
+            tzinfo=UTC,
+        )
+    iso_norm = cleaned.replace("Z", "+00:00") if cleaned.endswith("Z") else cleaned
+    dt = datetime.fromisoformat(iso_norm)
+    return dt.astimezone(UTC) if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+
+
+def parse_ics_maintenance_windows(
+    ics_text: str,
+    default_service_id: str = "*",
+) -> list[MaintenanceWindow]:
+    """Parse RFC 5545 iCalendar (`.ics`) `VEVENT` blocks into UTC `MaintenanceWindow` records."""
+    # Unfold RFC 5545 continuation lines (CRLF or LF followed by SPACE or HTAB)
+    unfolded_lines: list[str] = []
+    for raw_line in ics_text.replace("\r\n", "\n").splitlines():
+        if raw_line.startswith((" ", "\t")) and unfolded_lines:
+            unfolded_lines[-1] += " " + raw_line.strip()
+        else:
+            unfolded_lines.append(raw_line.strip())
+
+    windows: list[MaintenanceWindow] = []
+    in_event = False
+    dtstart: datetime | None = None
+    dtend: datetime | None = None
+    summary = ""
+
+    for line in unfolded_lines:
+        upper = line.upper()
+        if upper == "BEGIN:VEVENT":
+            in_event = True
+            dtstart = None
+            dtend = None
+            summary = ""
+            continue
+        if upper == "END:VEVENT":
+            if in_event and dtstart is not None and dtend is not None and dtend > dtstart:
+                windows.append(
+                    MaintenanceWindow(
+                        service_id=default_service_id.strip() or "*",
+                        start_utc=dtstart,
+                        end_utc=dtend,
+                        reason=summary or "Imported iCalendar Maintenance Window",
+                    )
+                )
+            in_event = False
+            continue
+        if not in_event or ":" not in line:
+            continue
+
+        prop_part, _, val_part = line.partition(":")
+        prop_name = prop_part.split(";", 1)[0].strip().upper()
+        if prop_name == "DTSTART":
+            dtstart = _parse_ics_timestamp(val_part)
+        elif prop_name == "DTEND":
+            dtend = _parse_ics_timestamp(val_part)
+        elif prop_name == "SUMMARY" or (prop_name == "DESCRIPTION" and not summary):
+            summary = val_part.strip()
+
+    return windows

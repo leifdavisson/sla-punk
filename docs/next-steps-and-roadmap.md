@@ -2,7 +2,7 @@
 
 > **License:** [GNU AGPLv3](https://www.gnu.org/licenses/agpl-3.0.en.html) (`SPDX-License-Identifier: AGPL-3.0-or-later`)
 
-Following our live CLI, network binary, and [Playwright](https://playwright.dev/python/) Chromium end-to-end audit of `v0.1.0`, this roadmap outlines the highest-impact operational gaps to close next and the features planned across `v0.2.0`, `v0.3.0`, and `v1.0.0`.
+> **Status Update:** Milestone **`v0.2.0`** is now **shipped** (`PostgresStorageEngine`, `/admin/maintenance` + RFC 5545 `.ics` ingestion, automated daily 90-day metric rollup task, `/admin/webhooks` + encrypted [Uptime Kuma](https://github.com/louislam/uptime-kuma) / Slack / Teams / PagerDuty / LibreNMS auto-dispatch, Healthy Bookend SHA-256 boundary proofs, and first-boot Break-Glass password rotation). All remaining `v0.3.0` and `v1.0.0` items are tracked in [BACKLOG.md](../BACKLOG.md).
 
 ---
 

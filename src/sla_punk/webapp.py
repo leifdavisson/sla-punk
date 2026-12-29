@@ -24,6 +24,7 @@ from sla_punk.auth_and_mail import (
     decrypt_secret,
     encrypt_secret,
     generate_master_key,
+    hash_break_glass_password,
     verify_break_glass_password,
 )
 from sla_punk.evidence import (
@@ -35,7 +36,7 @@ from sla_punk.evidence import (
     read_local_ntp_status,
     verify_evidence_chain,
 )
-from sla_punk.exporters import render_prometheus_metrics
+from sla_punk.exporters import WebhookTargetType, render_prometheus_metrics
 from sla_punk.incidents import (
     ClaimStatus,
     IncidentRecord,
@@ -55,7 +56,7 @@ from sla_punk.notifications import (
     send_via_m365_graph,
 )
 from sla_punk.reporting import generate_monthly_cbo_report, render_monthly_report_csv
-from sla_punk.scheduler import compute_staggered_offsets
+from sla_punk.scheduler import compute_staggered_offsets, parse_ics_maintenance_windows
 from sla_punk.schema import (
     ClockStartsOn,
     ContractImportError,
@@ -77,7 +78,7 @@ from sla_punk.setup_wizard import (
     SsoProviderType,
     configure_sso_and_provision_sla,
 )
-from sla_punk.storage import SqliteStorageEngine
+from sla_punk.storage import create_storage_engine
 
 _BASE_LAYOUT = """<!DOCTYPE html>
 <html lang="en">
@@ -108,7 +109,9 @@ _BASE_LAYOUT = """<!DOCTYPE html>
       <a href="/" style="color:#f8fafc;text-decoration:none;">Dashboard</a>
       <a href="/reports/monthly" style="color:#cbd5e1;text-decoration:none;">CBO Monthly Report</a>
       <a href="/contracts/new" style="color:#cbd5e1;text-decoration:none;">+ Add Contract / Preset</a>
-      <a href="/admin/email-setup" style="color:#cbd5e1;text-decoration:none;">Email Relays (M365 / Google)</a>
+      <a href="/admin/maintenance" style="color:#cbd5e1;text-decoration:none;">Maintenance</a>
+      <a href="/admin/webhooks" style="color:#cbd5e1;text-decoration:none;">Webhooks</a>
+      <a href="/admin/email-setup" style="color:#cbd5e1;text-decoration:none;">Email Relays</a>
       <a href="/admin/sso-setup" style="color:#cbd5e1;text-decoration:none;">SSO &amp; Identity SLA</a>
       <span class="badge" style="background:{% if monitor_active %}#065f46;color:#a7f3d0{% else %}#334155;color:#cbd5e1{% endif %};">
         Auto-Monitor: {% if monitor_active %}ACTIVE{% else %}STANDBY{% endif %}
@@ -123,6 +126,22 @@ _BASE_LAYOUT = """<!DOCTYPE html>
     {% if flash %}
       <div style="background:#ecfdf5;border:1px solid #10b981;color:#065f46;padding:0.75rem 1rem;border-radius:0.375rem;margin-bottom:1rem;">
         {{ flash }}
+      </div>
+    {% endif %}
+    {% if needs_breakglass_rotation %}
+      <div style="background:#fffbeb;border:1px solid #f59e0b;color:#92400e;padding:0.9rem 1.1rem;border-radius:0.5rem;margin-bottom:1.1rem;">
+        <div style="font-weight:700;margin-bottom:0.45rem;">First-Boot Security Policy: Rotate Break-Glass Password</div>
+        <form method="post" action="/admin/security/rotate-break-glass" style="display:grid;grid-template-columns:1fr 1fr auto;gap:0.65rem;align-items:end;">
+          <div>
+            <label style="font-size:0.8rem;font-weight:600;">Current Break-Glass Password</label>
+            <input type="password" name="current_password" required>
+          </div>
+          <div>
+            <label style="font-size:0.8rem;font-weight:600;">New Break-Glass Password</label>
+            <input type="password" name="new_password" minlength="8" required>
+          </div>
+          <button type="submit" class="btn btn-primary">Rotate Break-Glass Password</button>
+        </form>
       </div>
     {% endif %}
     {{ content | safe }}
@@ -707,6 +726,7 @@ def _render_page(jinja_env: Environment, title: str, inner_tmpl: str, **ctx: Any
         flash=ctx.get("flash"),
         current_user=ctx.get("current_user"),
         monitor_active=bool(ctx.get("monitor_active", False)),
+        needs_breakglass_rotation=bool(ctx.get("needs_breakglass_rotation", False)),
         legal_notice=LEGAL_EVIDENTIARY_NOTICE,
     )
     return HTMLResponse(full)
@@ -723,6 +743,7 @@ def create_app(
     enable_background_monitor: bool | None = None,
     background_poll_tick_sec: float = 5.0,
     system_config_path: Path | None = None,
+    database_url: str | None = None,
 ) -> FastAPI:
     sys_cfg = resolve_system_config(default_path=system_config_path)
     resolved_db = db_path or Path(os.environ.get("SLA_PUNK_DB_PATH", "data/slapunk.sqlite3"))
@@ -742,7 +763,10 @@ def create_app(
         else os.environ.get("SLA_PUNK_ENABLE_AUTO_MONITOR", "0") == "1"
     )
 
-    db = SqliteStorageEngine(resolved_db)
+    db = create_storage_engine(
+        db_path=resolved_db,
+        database_url=database_url if database_url is not None else (None if db_path is not None else os.environ.get("DATABASE_URL")),
+    )
     db.init_schema()
     jinja_env = Environment(loader=BaseLoader(), autoescape=True)
     session_mgr = SessionTokenManager(resolved_key)
@@ -754,6 +778,7 @@ def create_app(
         merge_flapping_window_sec=sys_cfg.incident_engine.merge_flapping_window_sec,
         max_warn_ntp_offset_ms=float(sys_cfg.evidence_and_retention.max_warn_ntp_offset_ms),
         min_same_interface_gap_sec=sys_cfg.scheduler.min_same_interface_gap_sec,
+        raw_retention_days=sys_cfg.evidence_and_retention.raw_healthy_metrics_retention_days,
     )
 
     @asynccontextmanager
@@ -767,9 +792,22 @@ def create_app(
 
     app = FastAPI(
         title="SLA PUNK Operations & Credit Recovery Portal",
-        version="0.1.0",
+        version="0.2.0",
         lifespan=_lifespan,
     )
+
+    def _effective_bg_hash() -> str:
+        rotated = db.get_rotated_break_glass_hash()
+        return rotated if rotated is not None else resolved_bg_hash
+
+    def _needs_bg_rotation(user: SessionClaims | None) -> bool:
+        return (
+            user is not None
+            and user.auth_method == "break_glass"
+            and sys_cfg.security.break_glass_admin.require_password_rotation_on_first_boot
+            and bool(resolved_bg_hash)
+            and db.get_rotated_break_glass_hash() is None
+        )
 
     def _get_session(request: Request) -> SessionClaims | None:
         tok = request.cookies.get("slapunk_session")
@@ -797,8 +835,9 @@ def create_app(
         username: str = Form(...),
         password: str = Form(...),
     ) -> Response:
+        active_hash = _effective_bg_hash()
         user_ok = hmac.compare_digest(username.strip(), resolved_bg_user)
-        pw_ok = bool(resolved_bg_hash) and verify_break_glass_password(password, resolved_bg_hash)
+        pw_ok = bool(active_hash) and verify_break_glass_password(password, active_hash)
         if not (user_ok and pw_ok):
             resp_err = _render_page(
                 jinja_env,
@@ -1008,6 +1047,7 @@ def create_app(
             _DASHBOARD_TMPL,
             current_user=user,
             monitor_active=auto_monitor.is_running,
+            needs_breakglass_rotation=_needs_bg_rotation(user),
             contracts=contracts,
             service_rows=service_rows,
             incidents=raw_incidents,
@@ -1520,5 +1560,275 @@ def create_app(
     def prometheus_metrics() -> Response:
         body = render_prometheus_metrics(db)
         return Response(content=body, media_type="text/plain; version=0.0.4; charset=utf-8")
+
+    @app.post("/admin/security/rotate-break-glass", response_model=None)
+    def rotate_break_glass_password_route(
+        request: Request,
+        current_password: str = Form(...),
+        new_password: str = Form(...),
+    ) -> Response:
+        user = _require_roles(request, {UserRole.NETENG})
+        active_hash = _effective_bg_hash()
+        if not active_hash or not verify_break_glass_password(current_password, active_hash):
+            raise HTTPException(status_code=403, detail="Current break-glass password verification failed.")
+        if len(new_password.strip()) < 8:
+            raise HTTPException(status_code=400, detail="New break-glass password must be at least 8 characters.")
+        db.set_rotated_break_glass_hash(
+            hash_break_glass_password(new_password),
+            rotated_by=user.email,
+        )
+        return RedirectResponse(url="/", status_code=303)
+
+    _MAINTENANCE_TMPL = """
+    <div class="card">
+      <h2 style="font-size:1.15rem;font-weight:700;margin-bottom:0.4rem;">Schedule Carrier / Cloud Maintenance Window (UTC)</h2>
+      <p style="color:#475569;font-size:0.88rem;margin-bottom:0.85rem;">
+        Probes running inside an active maintenance window are automatically excluded from SLA breach detection and claimable downtime.
+      </p>
+      <form method="post" action="/admin/maintenance/add" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0.8rem;">
+        <div>
+          <label style="font-size:0.85rem;font-weight:600;">Service Identifier (or <code>*</code> for All Services)</label>
+          <input type="text" name="service_identifier" value="*" required>
+        </div>
+        <div>
+          <label style="font-size:0.85rem;font-weight:600;">Carrier Change / Reason Summary</label>
+          <input type="text" name="reason" placeholder="e.g. CHG-44110 Planned Metro Fiber Splice" required>
+        </div>
+        <div>
+          <label style="font-size:0.85rem;font-weight:600;">Start Timestamp (ISO-8601 UTC)</label>
+          <input type="text" name="start_utc" placeholder="2026-12-30T06:00:00Z" required>
+        </div>
+        <div>
+          <label style="font-size:0.85rem;font-weight:600;">End Timestamp (ISO-8601 UTC)</label>
+          <input type="text" name="end_utc" placeholder="2026-12-30T08:00:00Z" required>
+        </div>
+        <div>
+          <button type="submit" class="btn btn-primary">Add Maintenance Window</button>
+        </div>
+      </form>
+    </div>
+
+    <div class="card">
+      <h2 style="font-size:1.1rem;font-weight:700;margin-bottom:0.4rem;">Import Carrier Maintenance Calendar (<code>.ics</code> / RFC 5545)</h2>
+      <p style="color:#475569;font-size:0.88rem;margin-bottom:0.75rem;">
+        Paste the raw <code>BEGIN:VCALENDAR ... END:VCALENDAR</code> text from a carrier NOC maintenance email attachment.
+      </p>
+      <form method="post" action="/admin/maintenance/import-ics">
+        <div style="margin-bottom:0.65rem;max-width:360px;">
+          <label style="font-size:0.85rem;font-weight:600;">Target Service Identifier (or <code>*</code>)</label>
+          <input type="text" name="service_identifier" value="*">
+        </div>
+        <textarea name="ics_content" rows="6" placeholder="BEGIN:VCALENDAR&#10;BEGIN:VEVENT&#10;DTSTART:20261231T020000Z&#10;DTEND:20261231T040000Z&#10;SUMMARY:Carrier Core Upgrade&#10;END:VEVENT&#10;END:VCALENDAR" required style="font-family:monospace;"></textarea>
+        <div style="margin-top:0.65rem;">
+          <button type="submit" class="btn btn-secondary">Import .ics Calendar Windows</button>
+        </div>
+      </form>
+    </div>
+
+    <div class="card">
+      <h2 style="font-size:1.1rem;font-weight:700;margin-bottom:0.65rem;">Scheduled Maintenance Windows ({{ windows|length }})</h2>
+      {% if windows %}
+        <table>
+          <thead>
+            <tr>
+              <th>Window ID</th>
+              <th>Service</th>
+              <th>Start (UTC)</th>
+              <th>End (UTC)</th>
+              <th>Reason</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for w in windows %}
+              <tr>
+                <td><code>{{ w.window_id }}</code></td>
+                <td><code>{{ w.service_identifier }}</code></td>
+                <td><code>{{ w.start_utc }}</code></td>
+                <td><code>{{ w.end_utc }}</code></td>
+                <td>{{ w.reason }}</td>
+                <td>
+                  <form method="post" action="/admin/maintenance/{{ w.window_id }}/delete" style="display:inline;">
+                    <button type="submit" class="btn btn-secondary">Delete</button>
+                  </form>
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      {% else %}
+        <p style="color:#64748b;">No maintenance windows scheduled.</p>
+      {% endif %}
+    </div>
+    """
+
+    @app.get("/admin/maintenance", response_class=HTMLResponse)
+    def maintenance_page(request: Request) -> HTMLResponse:
+        user = _require_roles(request, {UserRole.NETENG})
+        return _render_page(
+            jinja_env,
+            "Scheduled Maintenance Windows",
+            _MAINTENANCE_TMPL,
+            current_user=user,
+            monitor_active=auto_monitor.is_running,
+            needs_breakglass_rotation=_needs_bg_rotation(user),
+            windows=db.list_maintenance_windows(),
+        )
+
+    @app.post("/admin/maintenance/add")
+    def add_maintenance_route(
+        request: Request,
+        service_identifier: str = Form("*"),
+        start_utc: str = Form(...),
+        end_utc: str = Form(...),
+        reason: str = Form(""),
+    ) -> RedirectResponse:
+        user = _require_roles(request, {UserRole.NETENG})
+        s_dt = datetime.fromisoformat(start_utc.strip()).astimezone(UTC)
+        e_dt = datetime.fromisoformat(end_utc.strip()).astimezone(UTC)
+        db.add_maintenance_window(
+            service_identifier=service_identifier.strip() or "*",
+            start_utc=s_dt,
+            end_utc=e_dt,
+            reason=reason.strip(),
+            created_by=user.email,
+        )
+        return RedirectResponse(url="/admin/maintenance", status_code=303)
+
+    @app.post("/admin/maintenance/import-ics")
+    def import_ics_maintenance_route(
+        request: Request,
+        service_identifier: str = Form("*"),
+        ics_content: str = Form(...),
+    ) -> RedirectResponse:
+        user = _require_roles(request, {UserRole.NETENG})
+        parsed = parse_ics_maintenance_windows(ics_content, default_service_id=service_identifier.strip() or "*")
+        if not parsed:
+            raise HTTPException(status_code=400, detail="No valid VEVENT blocks found in pasted .ics content.")
+        for win in parsed:
+            db.add_maintenance_window(
+                service_identifier=win.service_id,
+                start_utc=win.start_utc,
+                end_utc=win.end_utc,
+                reason=win.reason,
+                created_by=user.email,
+            )
+        return RedirectResponse(url="/admin/maintenance", status_code=303)
+
+    @app.post("/admin/maintenance/{window_id}/delete")
+    def delete_maintenance_route(window_id: str, request: Request) -> RedirectResponse:
+        _require_roles(request, {UserRole.NETENG})
+        db.delete_maintenance_window(window_id)
+        return RedirectResponse(url="/admin/maintenance", status_code=303)
+
+    _WEBHOOKS_TMPL = """
+    <div class="card">
+      <h2 style="font-size:1.15rem;font-weight:700;margin-bottom:0.4rem;">Outbound NOC &amp; Status-Page Webhooks</h2>
+      <p style="color:#475569;font-size:0.88rem;margin-bottom:0.85rem;">
+        Automatically push SLA breaches and recoveries to <strong>Slack</strong>, <strong>Microsoft Teams</strong>,
+        <strong>PagerDuty Events v2</strong>, <strong>LibreNMS</strong>, or <strong>Uptime Kuma Push Monitors</strong>.
+        All webhook URLs and bearer tokens are Fernet-encrypted at rest (<code>SLA_PUNK_MASTER_KEY</code>).
+      </p>
+      <form method="post" action="/admin/webhooks/add" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0.8rem;">
+        <div>
+          <label style="font-size:0.85rem;font-weight:600;">Target Label</label>
+          <input type="text" name="name" placeholder="e.g. NOC Slack #wan-alerts or Uptime Kuma WAN Push" required>
+        </div>
+        <div>
+          <label style="font-size:0.85rem;font-weight:600;">Integration Type</label>
+          <select name="target_type">
+            {% for wt in webhook_types %}
+              <option value="{{ wt }}">{{ wt }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div>
+          <label style="font-size:0.85rem;font-weight:600;">Webhook / Push Endpoint URL (Encrypted at Rest)</label>
+          <input type="password" name="url" placeholder="https://hooks.slack.com/... or https://kuma.local/api/push/..." required>
+        </div>
+        <div>
+          <label style="font-size:0.85rem;font-weight:600;">Optional PagerDuty v2 Routing Key (Encrypted)</label>
+          <input type="password" name="routing_key" placeholder="Leave blank unless PagerDuty">
+        </div>
+        <div>
+          <button type="submit" class="btn btn-primary">Save Encrypted Webhook Target</button>
+        </div>
+      </form>
+    </div>
+
+    <div class="card">
+      <h2 style="font-size:1.1rem;font-weight:700;margin-bottom:0.65rem;">Configured Webhook Targets ({{ targets|length }})</h2>
+      {% if targets %}
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Name</th>
+              <th>Type</th>
+              <th>Security Status</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for t in targets %}
+              <tr>
+                <td><code>{{ t.target_id }}</code></td>
+                <td><strong>{{ t.name }}</strong></td>
+                <td><span class="badge" style="background:#e2e8f0;">{{ t.target_type }}</span></td>
+                <td><span class="badge" style="background:#dcfce7;color:#166534;">Encrypted &amp; Active</span></td>
+                <td>
+                  <form method="post" action="/admin/webhooks/{{ t.target_id }}/delete" style="display:inline;">
+                    <button type="submit" class="btn btn-secondary">Delete</button>
+                  </form>
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      {% else %}
+        <p style="color:#64748b;">No outbound webhooks configured yet.</p>
+      {% endif %}
+    </div>
+    """
+
+    @app.get("/admin/webhooks", response_class=HTMLResponse)
+    def webhooks_page(request: Request) -> HTMLResponse:
+        user = _require_roles(request, {UserRole.NETENG})
+        return _render_page(
+            jinja_env,
+            "Outbound Webhooks",
+            _WEBHOOKS_TMPL,
+            current_user=user,
+            monitor_active=auto_monitor.is_running,
+            needs_breakglass_rotation=_needs_bg_rotation(user),
+            webhook_types=[w.value for w in WebhookTargetType],
+            targets=db.list_webhook_targets(),
+        )
+
+    @app.post("/admin/webhooks/add")
+    def add_webhook_route(
+        request: Request,
+        name: str = Form(...),
+        target_type: str = Form(...),
+        url: str = Form(...),
+        routing_key: str = Form(""),
+    ) -> RedirectResponse:
+        _require_roles(request, {UserRole.NETENG})
+        wt = WebhookTargetType(target_type)
+        enc_url = encrypt_secret(url.strip(), resolved_key)
+        enc_rk = encrypt_secret(routing_key.strip(), resolved_key) if routing_key.strip() else None
+        db.save_webhook_target(
+            name=name.strip(),
+            target_type=wt.value,
+            encrypted_url=enc_url,
+            encrypted_routing_key=enc_rk,
+        )
+        return RedirectResponse(url="/admin/webhooks", status_code=303)
+
+    @app.post("/admin/webhooks/{target_id}/delete")
+    def delete_webhook_route(target_id: str, request: Request) -> RedirectResponse:
+        _require_roles(request, {UserRole.NETENG})
+        db.delete_webhook_target(target_id)
+        return RedirectResponse(url="/admin/webhooks", status_code=303)
 
     return app

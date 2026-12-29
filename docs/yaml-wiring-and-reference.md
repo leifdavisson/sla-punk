@@ -190,7 +190,7 @@ Loaded via `resolve_system_config()` (`src/sla_punk/schema.py`), which merges `c
 | `break_glass_admin.enabled` | `true` | **Active (Enforced)** | Exposes `/auth/break-glass` local `scrypt` (`RFC 7914`) authentication whenever `password_hash_env` is configured. |
 | `break_glass_admin.username_env` | `"SLA_PUNK_BREAKGLASS_USER"` | **Active (Wired End-to-End)** | Environment variable name read by `create_app()` for the break-glass admin username. |
 | `break_glass_admin.password_hash_env` | `"SLA_PUNK_BREAKGLASS_PASSWORD_HASH"` | **Active (Wired End-to-End)** | Environment variable name read by `create_app()` for the `scrypt$16384$8$1$...` password hash. |
-| `break_glass_admin.require_password_rotation_on_first_boot` | `true` | **Reserved / Roadmap Declaration** | Reserved policy flag for interactive first-boot break-glass password rotation prompts when using container bootstrap scripts. |
+| `break_glass_admin.require_password_rotation_on_first_boot` | `true` | **Active (Wired End-to-End)** | Displays an inline Break-Glass password rotation bar on first Break-Glass sign-in and stores the rotated `scrypt` hash in `break_glass_overrides` (`POST /admin/security/rotate-break-glass`). |
 
 ### 3.3 `sso` (`SsoSettings`, `AutoMonitorSsoSlaSettings`, `RoleMappingSettings`)
 | YAML Key | Default | Wiring Status | Purpose |

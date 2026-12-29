@@ -190,13 +190,46 @@ def test_playwright_real_browser_full_webui_offline_resilience_and_punk_zine(
             assert "Invalid break-glass" in page.locator("main").inner_text()
             assert page.locator('input[name="username"]').count() == 1
 
-            # C. Valid Break-Glass login lands on clean Office Dashboard showing "29 provider presets"
+            # C. Valid Break-Glass login lands on clean Office Dashboard showing "29 provider presets" + first-boot rotation bar
             page.fill('input[name="username"]', "punkadmin")
             page.fill('input[name="password"]', bg_pw)
             page.click('button:has-text("Break-Glass Sign In")')
             page.wait_for_url(base_url + "/")
             assert "punkadmin (neteng)" in page.locator("header").inner_text()
             assert "29 provider presets" in page.locator("main").inner_text()
+            assert "Rotate Break-Glass Password" in page.locator("main").inner_text()
+
+            # Rotate Break-Glass password right inside the browser -> warning bar disappears!
+            rotated_pw = "PunkRock-Rotated-2027!"
+            page.fill('input[name="current_password"]', bg_pw)
+            page.fill('input[name="new_password"]', rotated_pw)
+            page.click('button:has-text("Rotate Break-Glass Password")')
+            page.wait_for_url(base_url + "/")
+            assert "Rotate Break-Glass Password" not in page.locator("main").inner_text()
+
+            # C2. Exercise v0.2.0 /admin/maintenance (.ics calendar import) & /admin/webhooks (encrypted Uptime Kuma target)
+            page.click('a[href="/admin/maintenance"]')
+            page.wait_for_url(base_url + "/admin/maintenance")
+            ics_sample = (
+                "BEGIN:VCALENDAR\nBEGIN:VEVENT\n"
+                "DTSTART:20261231T020000Z\nDTEND:20261231T040000Z\n"
+                "SUMMARY:Playwright Carrier Splice CHG-77\nEND:VEVENT\nEND:VCALENDAR"
+            )
+            page.fill('textarea[name="ics_content"]', ics_sample)
+            page.click('button:has-text("Import .ics Calendar Windows")')
+            page.wait_for_url(base_url + "/admin/maintenance")
+            assert "Playwright Carrier Splice CHG-77" in page.locator("main").inner_text()
+
+            page.click('a[href="/admin/webhooks"]')
+            page.wait_for_url(base_url + "/admin/webhooks")
+            page.fill('input[name="name"]', "Playwright Uptime Kuma Push")
+            page.select_option('select[name="target_type"]', "uptime_kuma")
+            page.fill('input[name="url"]', "https://kuma.local/api/push/SECRET-PW-KUMA-TOKEN")
+            page.click('button:has-text("Save Encrypted Webhook Target")')
+            page.wait_for_url(base_url + "/admin/webhooks")
+            wh_html = page.content()
+            assert "Playwright Uptime Kuma Push" in wh_html
+            assert "SECRET-PW-KUMA-TOKEN" not in wh_html
 
             # D. Contract Import Page: Copy buttons update state cleanly even without clipboard permission
             page.click('a[href="/contracts/new"]')
