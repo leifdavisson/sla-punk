@@ -24,18 +24,21 @@ monitored_service:
     max_jitter_ms: 1
     mttr_hours: 4
   credit_rules:
-    clock_starts_on: "outage_start"
+    clock_starts_on: "ticket_open" # Requires Verifiable Trouble Ticket in AT&T Business Center / eMaintenance!
     credit_issuance: "manual_claim"
     credit_unit: "pct_mrc"
     ticket_open_deadline_hours: 24
     initial_notice_business_days: null
-    claim_window_days: 90
+    claim_window_days: 30
     monthly_credit_cap_pct: 100
+    required_claim_fields:
+      - "AT&T ADI Circuit ID & Billing Account Number"
+      - "AT&T Business Center / eMaintenance Verifiable Trouble Ticket Number"
+      - "UTC outage or latency/packet-loss breach timestamps"
     credit_tiers:
       - downtime_min: 1
-        downtime_max: 240
         credit_value: 10
-      - downtime_min: 241
+      - downtime_min: 240
         credit_value: 25
   internal_contacts:
     helpdesk_email: "helpdesk@example.org"

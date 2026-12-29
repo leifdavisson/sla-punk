@@ -32,9 +32,8 @@ monitored_service:
     monthly_credit_cap_pct: 100
     credit_tiers:
       - downtime_min: 1
-        downtime_max: 240
         credit_value: 5
-      - downtime_min: 241
+      - downtime_min: 240
         credit_value: 20
   internal_contacts:
     helpdesk_email: "helpdesk@example.org"

@@ -20,9 +20,9 @@ from sla_punk.schema import (
 )
 
 
-def test_all_29_builtin_provider_templates_validate(project_root: Path) -> None:
+def test_all_31_builtin_provider_templates_validate(project_root: Path) -> None:
     presets = sorted((project_root / "templates" / "providers").rglob("*.yaml"))
-    assert len(presets) == 29
+    assert len(presets) == 31
     for preset_path in presets:
         contract = validate_contract_yaml(preset_path)
         assert contract.name, f"Missing name in {preset_path}"

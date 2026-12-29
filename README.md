@@ -27,7 +27,7 @@
 
 ## Repository Layout & Documentation
 - `src/sla_punk/` — Production engine (`schema`, `probes`, `scheduler`, `monitor`, `incidents`, `evidence`, `storage`, `notifications`, `reporting`, `exporters`, `security`, `setup_wizard`, `webapp`, `cli`).
-- `templates/providers/` — 29 pre-built YAML contract presets across **ISPs & Private Circuits**, **Cloud & SaaS**, **SSO & Identity**, and **Websites, CDNs & APIs**, plus `templates/BYO_LLM_PROMPT.md` and `templates/BYO_LLM_TEST_PLAN_PROMPT.md`.
+- `templates/providers/` — 31 pre-built YAML contract presets across **ISPs & Private Circuits**, **Cloud & SaaS**, **SSO & Identity**, and **Websites, CDNs & APIs**, plus `templates/BYO_LLM_PROMPT.md` and `templates/BYO_LLM_TEST_PLAN_PROMPT.md`.
 - `config/sla-punk.default.yaml` — Default daemon, break-glass auth, OIDC group-to-RBAC mapping, staggered scheduler, flapping engine, NTP drift warning, and retention configuration.
 - `man/sla-punk.1` — Unix `man(1)` manual page (`man -l man/sla-punk.1`), validated with [Groff](https://www.gnu.org/software/groff/).
 - `docs/yaml-wiring-and-reference.md` — End-to-end `Test -> Contract -> Dashboard` Mermaid architecture and complete field-by-field YAML reference.

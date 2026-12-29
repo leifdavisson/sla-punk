@@ -170,12 +170,27 @@ def estimate_service_credit(
             requires_immediate_ticket_to_start_clock=ticket_clock,
         )
 
+    all_mins = sorted(
+        {
+            t.downtime_min
+            for t in contract.credit_rules.credit_tiers
+            if t.downtime_min is not None
+        }
+    )
     best_tier_value = 0.0
     for tier in contract.credit_rules.credit_tiers:
         matched = False
         if tier.downtime_min is not None:
             within_min = claimable_downtime_min >= tier.downtime_min
-            within_max = tier.downtime_max is None or claimable_downtime_min <= tier.downtime_max
+            if tier.downtime_max is None:
+                within_max = True
+            else:
+                # Bridge <=1.0-minute integer transcription gaps (e.g. `1..240` followed by `241..480`)
+                higher_mins = [m for m in all_mins if m > tier.downtime_max]
+                if higher_mins and (higher_mins[0] - tier.downtime_max) <= 1.0:
+                    within_max = claimable_downtime_min < higher_mins[0]
+                else:
+                    within_max = claimable_downtime_min <= tier.downtime_max
             matched = within_min and within_max
         elif tier.uptime_below_pct is not None:
             matched = monthly_uptime_pct < tier.uptime_below_pct

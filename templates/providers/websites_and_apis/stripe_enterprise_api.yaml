@@ -14,12 +14,13 @@ monitored_service:
     target: "https://api.stripe.com/v1/charges"
     recommended_interval_sec: 300
     breach_consecutive_failures: 3
-    lightweight_probes: ["http_endpoint", "dns_check", "tls_check"]
+    lightweight_probes: ["http_endpoint", "dns_check", "tls_check", "status_page_feed"]
     heavy_probes: []
     http_config:
       method: "GET"
       expected_status_codes: [200, 401]
-      capture_response_headers: ["request-id", "stripe-version"]
+      capture_response_headers: ["request-id", "stripe-version", "server", "date"]
+      status_page_feed_url: "https://www.stripestatus.com/history.atom"
   sla_targets:
     availability_pct: 99.99
   credit_rules:

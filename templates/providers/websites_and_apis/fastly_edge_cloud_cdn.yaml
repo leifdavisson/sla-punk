@@ -49,6 +49,10 @@ monitored_service:
         credit_value: 25
       - uptime_below_pct: 98.0   # < 98.0% (> 864 min) -> 50% (monthly cap)
         credit_value: 50
+    chronic_outage_rule:
+      rolling_window_days: 90
+      cumulative_downtime_hours_trigger: 7.2
+      single_outage_hours_trigger: 7.2
   internal_contacts:
     helpdesk_email: "helpdesk@example.org"
     neteng_email: "neteng@example.org"

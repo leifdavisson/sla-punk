@@ -137,14 +137,14 @@ def test_sso_setup_encrypts_secret_and_auto_provisions_entra_and_google_slas(
     assert len(db.list_contracts()) == 2
 
 
-def test_cli_validate_command_passes_all_29_templates(
+def test_cli_validate_command_passes_all_31_templates(
     project_root: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     exit_code = run_cli(["validate", str(project_root / "templates/providers")])
     captured = capsys.readouterr()
     assert exit_code == 0
-    assert "29/29" in captured.out
+    assert "31/31" in captured.out
 
 
 async def test_cli_probe_run_executes_live_tcp_probe_and_persists_to_db(

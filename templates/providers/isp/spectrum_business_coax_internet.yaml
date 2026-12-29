@@ -1,0 +1,42 @@
+# Grounded in Spectrum Business High-Speed Internet Commercial Terms of Service (Coax / HFC):
+# - Delivered under "commercially reasonable efforts" with NO formal contractual uptime SLA or automatic credit table.
+# - Alerts Help Desk & NetEng on outage while suppressing contractual CBO credit exposure (discretionary goodwill calls only).
+monitored_service:
+  name: "Spectrum Business / Residential High-Speed Internet (Coax Best-Effort)"
+  service_category: "isp_circuit"
+  provider: "Spectrum Business"
+  sla_tier_mode: "best_effort"
+  service_identifier: "REPLACE-WITH-SPECTRUM-MODEM-OR-SITE-ID"
+  account_number: "REPLACE-WITH-SPECTRUM-ACCT"
+  billing:
+    monthly_recurring_charge: 149.99
+    currency: "USD"
+    billing_cycle_anchor_day: 1
+  probe_config:
+    source_binding: null
+    local_gateway_canary: "192.168.1.1"
+    target: "1.1.1.1"
+    recommended_interval_sec: 900
+    breach_consecutive_failures: 3
+    lightweight_probes: ["icmp", "tcp", "mtr"]
+    heavy_probes: []
+  sla_targets:
+    availability_pct: null
+  credit_rules:
+    clock_starts_on: "outage_start"
+    credit_issuance: "manual_claim"
+    credit_unit: "pct_mrc"
+    claim_window_days: null
+    monthly_credit_cap_pct: 0
+    credit_tiers: []
+  internal_contacts:
+    helpdesk_email: "helpdesk@example.org"
+    neteng_email: "neteng@example.org"
+    business_office_email: "cbo@example.org"
+  external_contacts:
+    noc_email: null
+    noc_phone: "855-890-1549"
+    support_portal_url: "https://www.spectrum.net/business"
+    reseller_csp_email: null
+    billing_dispute_email: null
+    account_rep_email: null

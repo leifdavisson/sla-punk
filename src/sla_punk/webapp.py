@@ -268,7 +268,7 @@ _DASHBOARD_TMPL = """
       </tbody>
     </table>
   {% else %}
-    <p style="color:#64748b;">No services configured yet. Import a contract YAML or load one of the 29 provider presets.</p>
+    <p style="color:#64748b;">No services configured yet. Import a contract YAML or load one of the 31 provider presets.</p>
   {% endif %}
 </div>
 
@@ -309,7 +309,7 @@ _DASHBOARD_TMPL = """
 
 _NEW_CONTRACT_TMPL = """
 <div class="card">
-  <h2 style="font-size:1.15rem;font-weight:700;margin-bottom:0.35rem;">Quick-Load Built-In Provider Preset (29 Templates)</h2>
+  <h2 style="font-size:1.15rem;font-weight:700;margin-bottom:0.35rem;">Quick-Load Built-In Provider Preset (31 Templates)</h2>
   <p style="color:#475569;font-size:0.88rem;margin-bottom:0.75rem;">
     Using a standard contract from Comcast, AT&amp;T, Spectrum, Verizon, Starlink, Fastly, Cloudflare, AWS, Azure, M365, or Google? Pick it here and type the Account or Circuit ID from your invoice.
   </p>

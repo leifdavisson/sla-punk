@@ -1,4 +1,4 @@
-# Auto-provisioned by `sla-punk setup` when Okta / Auth0 OIDC SSO is enabled
+# Auto-provisioned by `sla-punk setup-sso` when Okta / Auth0 OIDC SSO is enabled
 monitored_service:
   name: "Okta Enterprise Workforce Identity (SSO SLA)"
   service_category: "sso_identity"
@@ -20,7 +20,7 @@ monitored_service:
       method: "GET"
       expected_status_codes: [200]
       capture_response_headers: ["x-okta-request-id"]
-      status_page_feed_url: "https://status.okta.com/"
+      status_page_feed_url: "https://feeds.feedburner.com/OktaTrustRSS"
   sla_targets:
     availability_pct: 99.99
   credit_rules:

@@ -190,13 +190,13 @@ def test_playwright_real_browser_full_webui_offline_resilience_and_punk_zine(
             assert "Invalid break-glass" in page.locator("main").inner_text()
             assert page.locator('input[name="username"]').count() == 1
 
-            # C. Valid Break-Glass login lands on clean Office Dashboard showing "29 provider presets" + first-boot rotation bar
+            # C. Valid Break-Glass login lands on clean Office Dashboard showing "31 provider presets" + first-boot rotation bar
             page.fill('input[name="username"]', "punkadmin")
             page.fill('input[name="password"]', bg_pw)
             page.click('button:has-text("Break-Glass Sign In")')
             page.wait_for_url(base_url + "/")
             assert "punkadmin (neteng)" in page.locator("header").inner_text()
-            assert "29 provider presets" in page.locator("main").inner_text()
+            assert "31 provider presets" in page.locator("main").inner_text()
             assert "Rotate Break-Glass Password" in page.locator("main").inner_text()
 
             # Rotate Break-Glass password right inside the browser -> warning bar disappears!
@@ -337,7 +337,7 @@ monitored_service:
 
             zine_uri = (project_root / "docs/index.html").resolve().as_uri()
             page.goto(zine_uri)
-            assert "29 Provider Presets" in page.content()
+            assert "31 Provider Presets" in page.content()
 
             assert external_requests == [], f"Unexpected external WAN requests: {external_requests}"
             assert page_js_errors == [], f"JavaScript runtime exceptions: {page_js_errors}"

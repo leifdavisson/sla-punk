@@ -680,7 +680,12 @@ class StatusPageFeedProbe:
         ts = datetime.now(UTC)
         start = time.perf_counter()
         try:
-            async with httpx.AsyncClient(transport=self._transport, timeout=10.0) as client:
+            async with httpx.AsyncClient(
+                transport=self._transport,
+                timeout=10.0,
+                follow_redirects=True,
+                max_redirects=3,
+            ) as client:
                 resp = await client.get(feed_url)
             elapsed_ms = (time.perf_counter() - start) * 1000.0
             if resp.status_code != 200:

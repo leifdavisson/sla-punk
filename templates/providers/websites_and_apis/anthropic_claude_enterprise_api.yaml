@@ -20,7 +20,7 @@ monitored_service:
       method: "GET"
       expected_status_codes: [200, 401]
       capture_response_headers: ["request-id", "cf-ray"]
-      status_page_feed_url: "https://status.anthropic.com/history.atom"
+      status_page_feed_url: "https://status.claude.com/history.atom"
   sla_targets:
     availability_pct: 99.9
   credit_rules:

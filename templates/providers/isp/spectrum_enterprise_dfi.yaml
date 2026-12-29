@@ -1,5 +1,10 @@
+# Verified against Spectrum Enterprise Fiber Internet Access (FIA / DFI) Service Level Agreement:
+# - 100% Service Availability to Spectrum Enterprise NID handoff; 4-hour Priority 1 MTTR.
+# - Outage clock starts upon Enterprise NOC (ENOC) trouble ticket creation/validation (`ticket_open`).
+# - Credit requests must be submitted in writing within 30 days of the end of the calendar month.
+# - Chronic Priority 1 Outages (e.g., 3 Priority 1 outages >4h within 3 consecutive months) trigger termination rights.
 monitored_service:
-  name: "Spectrum Dedicated Fiber Internet (DFI)"
+  name: "Spectrum Dedicated Fiber Internet (DFI / FIA)"
   service_category: "isp_circuit"
   provider: "Spectrum Enterprise"
   sla_tier_mode: "contractual"
@@ -12,7 +17,7 @@ monitored_service:
   probe_config:
     source_binding: null
     local_gateway_canary: "192.168.1.1"
-    target: "1.1.1.1"
+    target: "1.1.1.1" # Replace with Spectrum Enterprise PE Next-Hop / Demarc IP for PoP-to-NID proof
     recommended_interval_sec: 180
     breach_consecutive_failures: 3
     lightweight_probes: ["icmp", "tcp", "mtr"]
@@ -20,23 +25,40 @@ monitored_service:
   sla_targets:
     availability_pct: 100.0
     max_latency_ms: 45
-    max_packet_loss_pct: 0.1
-    max_jitter_ms: 5
+    max_packet_loss_pct: 0.01
+    max_jitter_ms: 2
+    min_continuous_outage_minutes: 5.0
     mttr_hours: 4
   credit_rules:
-    clock_starts_on: "outage_start"
+    clock_starts_on: "ticket_open"
     credit_issuance: "manual_claim"
     credit_unit: "pct_mrc"
-    ticket_open_deadline_hours: 24
+    claim_deadline_anchor: "end_of_following_month"
+    ticket_open_deadline_hours: 4
     initial_notice_business_days: null
     claim_window_days: 30
-    monthly_credit_cap_pct: 100
+    monthly_credit_cap_pct: 50
+    required_claim_fields:
+      - "Spectrum Enterprise Circuit ID & Account Number"
+      - "Spectrum Enterprise NOC (ENOC) Trouble Ticket Number"
+      - "UTC start and restoration timestamps of Service Disruption"
     credit_tiers:
-      - downtime_min: 1
-        downtime_max: 240
+      - downtime_min: 5
         credit_value: 10
-      - downtime_min: 241
-        credit_value: 25
+      - downtime_min: 240
+        credit_value: 15
+      - downtime_min: 480
+        credit_value: 20
+      - downtime_min: 720
+        credit_value: 30
+      - downtime_min: 960
+        credit_value: 40
+      - downtime_min: 1440
+        credit_value: 50
+    chronic_outage_rule:
+      rolling_window_days: 90
+      max_qualifying_incidents: 3
+      cumulative_downtime_hours_trigger: 12.0
   internal_contacts:
     helpdesk_email: "helpdesk@example.org"
     neteng_email: "neteng@example.org"

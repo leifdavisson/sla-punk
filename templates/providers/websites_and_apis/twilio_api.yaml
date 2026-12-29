@@ -27,8 +27,13 @@ monitored_service:
     clock_starts_on: "outage_start"
     credit_issuance: "manual_claim"
     credit_unit: "pct_mrc"
-    claim_window_days: 30 # Support ticket titled "SLA Claim" within 30d of month-end
+    claim_deadline_anchor: "end_of_following_month" # Within 30 days from last day of calendar month
+    claim_window_days: 30
     monthly_credit_cap_pct: 100
+    required_claim_fields:
+      - "Support ticket subject line MUST include 'SLA Claim'"
+      - "Twilio Account SID and specific UTC dates/times of unavailable window (>= 5 continuous min)"
+      - "Captured twilio-request-id headers and status.twilio.com reference"
     credit_tiers:
       - uptime_below_pct: 99.95
         credit_value: 10
@@ -37,4 +42,4 @@ monitored_service:
     neteng_email: "neteng@example.org"
     business_office_email: "cbo@example.org"
   external_contacts:
-    support_portal_url: "https://console.twilio.com/"
+    support_portal_url: "https://help.twilio.com/"
