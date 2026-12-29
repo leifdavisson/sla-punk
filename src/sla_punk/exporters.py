@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 
+from sla_punk.evidence import ArbitrationEvidenceBundle
 from sla_punk.incidents import ClaimStatus, IncidentRecord
 from sla_punk.schema import MonitoredServiceContract
 
@@ -19,6 +20,7 @@ class WebhookTargetType(StrEnum):
     PAGERDUTY = "pagerduty"
     LIBRENMS = "librenms"
     UPTIME_KUMA = "uptime_kuma"
+    EVIDENCE_WITNESS = "evidence_witness"
 
 
 def _escape_prom_label(value: str) -> str:
@@ -152,6 +154,32 @@ def build_webhook_payload(
         "started_at_utc": incident.started_at_utc.isoformat(),
         "downtime_minutes": incident.downtime_minutes,
         "estimated_credit": estimated_credit_str,
+    }
+
+
+def build_evidence_witness_receipt(
+    bundle: ArbitrationEvidenceBundle,
+    contract: MonitoredServiceContract,
+) -> dict[str, Any]:
+    """Build a compact signed cryptographic hash-witness receipt for off-host WORM / syslog anchoring."""
+    return {
+        "source": "sla-punk",
+        "event": "evidence_bundle_frozen",
+        "bundle_id": bundle.bundle_id,
+        "incident_id": bundle.incident_id,
+        "service_identifier": contract.service_identifier,
+        "provider": contract.provider,
+        "created_at_utc": bundle.created_at_utc,
+        "vantage_host": bundle.vantage_host,
+        "provenance": bundle.provenance,
+        "ntp_sync_status": bundle.ntp_sync_status,
+        "ntp_clock_offset_ms": bundle.ntp_clock_offset_ms,
+        "prev_bundle_sha256": bundle.prev_bundle_sha256,
+        "payload_sha256": bundle.payload_sha256,
+        "chain_sha256": bundle.chain_sha256,
+        "contract_sha256": bundle.contract_sha256,
+        "signature_ed25519": bundle.signature_ed25519,
+        "public_key_ed25519": bundle.public_key_ed25519,
     }
 
 

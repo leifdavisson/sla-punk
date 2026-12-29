@@ -7,6 +7,7 @@ import calendar
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
+from typing import Any
 
 from sla_punk.schema import (
     ClaimDeadlineAnchor,
@@ -258,3 +259,107 @@ def compute_claim_deadlines(
         "initial_notice_deadline": notice_deadline,
         "final_claim_deadline": claim_deadline,
     }
+
+
+@dataclass(frozen=True, slots=True)
+class MttrBreachStatus:
+    breached: bool
+    mttr_target_hours: float | None
+    actual_hours: float
+    exceeded_by_hours: float
+
+
+def evaluate_mttr_breach(
+    incident: IncidentRecord,
+    contract: MonitoredServiceContract,
+) -> MttrBreachStatus:
+    """Evaluate whether an outage exceeded the carrier's Mean Time To Repair (`mttr_hours`) guarantee."""
+    actual_hours = round(incident.downtime_minutes / 60.0, 4)
+    target_h = contract.sla_targets.mttr_hours
+    if target_h is None or actual_hours <= target_h:
+        return MttrBreachStatus(
+            breached=False,
+            mttr_target_hours=target_h,
+            actual_hours=actual_hours,
+            exceeded_by_hours=0.0,
+        )
+    return MttrBreachStatus(
+        breached=True,
+        mttr_target_hours=target_h,
+        actual_hours=actual_hours,
+        exceeded_by_hours=round(actual_hours - target_h, 4),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class ChronicOutageEvaluation:
+    eligible_for_etf_free_termination: bool
+    qualifying_incident_ids: tuple[str, ...]
+    cumulative_downtime_hours: float
+    trigger_reasons: tuple[str, ...]
+
+
+def evaluate_chronic_outage_exit_eligibility(
+    contract: MonitoredServiceContract,
+    service_incidents: list[dict[str, Any]],
+    anchor_utc: datetime | None = None,
+) -> ChronicOutageEvaluation:
+    """Evaluate whether rolling outages trigger a Chronic Outage penalty-free ETF contract termination."""
+    rule = contract.credit_rules.chronic_outage_rule
+    if rule is None:
+        return ChronicOutageEvaluation(False, (), 0.0, ())
+
+    now_anchor = anchor_utc or datetime.now(UTC)
+    window_start = now_anchor - timedelta(days=rule.rolling_window_days)
+    min_cont = contract.sla_targets.min_continuous_outage_minutes or 0.0
+
+    qualifying_ids: list[str] = []
+    total_min = 0.0
+    max_single_hours = 0.0
+
+    for row in service_incidents:
+        if row.get("service_identifier") != contract.service_identifier:
+            continue
+        if row.get("status") == ClaimStatus.CLOSED_EXCLUDED.value:
+            continue
+        started = datetime.fromisoformat(str(row["started_at_utc"]))
+        end_dt = datetime.fromisoformat(str(row.get("resolved_at_utc") or row["last_failure_utc"]))
+        if end_dt < window_start or started > now_anchor:
+            continue
+        dur_min = max(0.0, (end_dt - started).total_seconds() / 60.0)
+        if dur_min < min_cont:
+            continue
+        qualifying_ids.append(str(row["incident_id"]))
+        total_min += dur_min
+        max_single_hours = max(max_single_hours, dur_min / 60.0)
+
+    cum_hours = round(total_min / 60.0, 4)
+    reasons: list[str] = []
+    if rule.max_qualifying_incidents is not None and len(qualifying_ids) >= rule.max_qualifying_incidents:
+        reasons.append(
+            f"{len(qualifying_ids)} qualifying outages within {rule.rolling_window_days}d "
+            f"(trigger: >= {rule.max_qualifying_incidents})."
+        )
+    if (
+        rule.cumulative_downtime_hours_trigger is not None
+        and cum_hours >= rule.cumulative_downtime_hours_trigger
+    ):
+        reasons.append(
+            f"{cum_hours:.2f}h cumulative downtime within {rule.rolling_window_days}d "
+            f"(trigger: >= {rule.cumulative_downtime_hours_trigger:g}h)."
+        )
+    if (
+        rule.single_outage_hours_trigger is not None
+        and max_single_hours >= rule.single_outage_hours_trigger
+    ):
+        reasons.append(
+            f"Single outage lasted {max_single_hours:.2f}h "
+            f"(trigger: >= {rule.single_outage_hours_trigger:g}h)."
+        )
+
+    return ChronicOutageEvaluation(
+        eligible_for_etf_free_termination=len(reasons) > 0,
+        qualifying_incident_ids=tuple(qualifying_ids),
+        cumulative_downtime_hours=cum_hours,
+        trigger_reasons=tuple(reasons),
+    )

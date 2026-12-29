@@ -23,5 +23,6 @@ RUN pip install --no-cache-dir . \
     && chown -R slapunk:slapunk /app
 
 USER slapunk
+ENV SLA_PUNK_ENFORCE_AUTH=1
 EXPOSE 8080
-CMD ["sla-punk", "daemon", "start"]
+CMD ["sla-punk", "daemon", "start", "--enforce-auth"]

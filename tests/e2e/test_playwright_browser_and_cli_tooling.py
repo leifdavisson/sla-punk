@@ -313,6 +313,8 @@ monitored_service:
             unzip_dir = tmp_path / "pw_unzip"
             with zipfile.ZipFile(zip_path, "r") as zf:
                 zf.extractall(unzip_dir)
+            assert (unzip_dir / "FRE_902_13_14_CERTIFICATION.txt").is_file()
+            assert (unzip_dir / "evidence_public_key.pem").is_file()
             chk = subprocess.run(
                 ["sha256sum", "-c", "sha256sums.txt"],
                 cwd=unzip_dir,

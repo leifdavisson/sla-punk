@@ -1,13 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Tamper-Evident Arbitration Evidence Chain, NTP Offset Check & Standalone ZIP Export."""
+"""Tamper-Evident Arbitration Chain, Ed25519 Signing, Kernel/Chrony NTP Check & FRE 902(13)/(14) ZIP Export."""
 
 from __future__ import annotations
 
+import base64
+import ctypes
+import ctypes.util
 import hashlib
 import json
 import shutil
 import socket
 import subprocess
+import sys
 import zipfile
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -15,6 +19,12 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey,
+    Ed25519PublicKey,
+)
 
 from sla_punk.schema import MonitoredServiceContract
 
@@ -88,8 +98,83 @@ def parse_chronyc_tracking_csv(csv_line: str, max_warn_offset_ms: float = 250.0)
     )
 
 
+class _LinuxTimeval(ctypes.Structure):
+    _fields_ = [("tv_sec", ctypes.c_long), ("tv_usec", ctypes.c_long)]
+
+
+class _LinuxTimex(ctypes.Structure):
+    _fields_ = [
+        ("modes", ctypes.c_uint),
+        ("offset", ctypes.c_long),
+        ("freq", ctypes.c_long),
+        ("maxerror", ctypes.c_long),
+        ("esterror", ctypes.c_long),
+        ("status", ctypes.c_int),
+        ("constant", ctypes.c_long),
+        ("precision", ctypes.c_long),
+        ("tolerance", ctypes.c_long),
+        ("time", _LinuxTimeval),
+        ("tick", ctypes.c_long),
+        ("ppsfreq", ctypes.c_long),
+        ("jitter", ctypes.c_long),
+        ("shift", ctypes.c_int),
+        ("stabil", ctypes.c_long),
+        ("jitcnt", ctypes.c_long),
+        ("calcnt", ctypes.c_long),
+        ("errcnt", ctypes.c_long),
+        ("stbcnt", ctypes.c_long),
+        ("tai", ctypes.c_int),
+        ("_pad", ctypes.c_int * 12),
+    ]
+
+
+def read_linux_kernel_ntp_adjtime(max_warn_offset_ms: float = 250.0) -> NtpClockStatus | None:
+    """Read Linux kernel NTP PLL status & offset directly via `libc.ntp_adjtime` (works inside slim Docker containers)."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        libc_path = ctypes.util.find_library("c") or "libc.so.6"
+        libc = ctypes.CDLL(libc_path, use_errno=True)
+        if not hasattr(libc, "ntp_adjtime"):
+            return None
+        tx = _LinuxTimex()
+        tx.modes = 0  # Strictly read-only query; requires zero root capabilities
+        rc = int(libc.ntp_adjtime(ctypes.byref(tx)))
+    except OSError:
+        return None
+
+    if rc < 0:
+        return None
+
+    sta_unsync = 0x0040
+    sta_nano = 0x2000
+    time_error = 5
+    if rc == time_error or bool(tx.status & sta_unsync):
+        return NtpClockStatus(
+            synchronized=False,
+            offset_ms=None,
+            source="linux_kernel_ntp_adjtime",
+            warning="Linux kernel NTP PLL discipline reports unsynchronized clock (STA_UNSYNC / TIME_ERROR).",
+        )
+
+    divisor = 1_000_000.0 if (tx.status & sta_nano) else 1_000.0
+    offset_ms = _normalize_offset_ms(float(tx.offset) / divisor)
+    warn: str | None = None
+    if abs(offset_ms) > max_warn_offset_ms:
+        warn = (
+            f"Kernel NTP PLL offset ({offset_ms:.2f} ms) exceeds arbitration threshold "
+            f"({max_warn_offset_ms:g} ms)."
+        )
+    return NtpClockStatus(
+        synchronized=True,
+        offset_ms=offset_ms,
+        source="linux_kernel_ntp_adjtime",
+        warning=warn,
+    )
+
+
 def read_local_ntp_status(max_warn_offset_ms: float = 250.0) -> NtpClockStatus:
-    """Query host NTP synchronization via `chronyc` or `timedatectl` without fabricating `0.0 ms`."""
+    """Query host NTP synchronization via `chronyc`, Linux kernel `ntp_adjtime`, or `timedatectl`."""
     chronyc_bin = shutil.which("chronyc")
     if chronyc_bin:
         try:
@@ -104,6 +189,10 @@ def read_local_ntp_status(max_warn_offset_ms: float = 250.0) -> NtpClockStatus:
                 return parse_chronyc_tracking_csv(proc.stdout, max_warn_offset_ms=max_warn_offset_ms)
         except (OSError, subprocess.SubprocessError):
             pass
+
+    kernel_ntp = read_linux_kernel_ntp_adjtime(max_warn_offset_ms=max_warn_offset_ms)
+    if kernel_ntp is not None:
+        return kernel_ntp
 
     timedatectl_bin = shutil.which("timedatectl")
     if timedatectl_bin:
@@ -130,8 +219,64 @@ def read_local_ntp_status(max_warn_offset_ms: float = 250.0) -> NtpClockStatus:
         synchronized=False,
         offset_ms=None,
         source="unverified_system_clock",
-        warning="Neither `chronyc` nor `timedatectl` could verify host NTP synchronization.",
+        warning="Neither `chronyc`, Linux `ntp_adjtime`, nor `timedatectl` could verify host NTP synchronization.",
     )
+
+
+def generate_ed25519_keypair_pem() -> tuple[str, str]:
+    """Generate an RFC 8032 Ed25519 PKCS#8 private key PEM and SubjectPublicKeyInfo public key PEM."""
+    priv = Ed25519PrivateKey.generate()
+    priv_pem = priv.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode("ascii")
+    pub_pem = priv.public_key().public_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    ).decode("ascii")
+    return priv_pem, pub_pem
+
+
+def derive_ed25519_private_key_pem_from_master_key(master_key: str) -> str:
+    """Derive a deterministic Ed25519 signing key from `SLA_PUNK_MASTER_KEY` when no separate PEM is configured."""
+    seed = hashlib.sha256(f"slapunk-ed25519-evidence-signer:{master_key}".encode()).digest()
+    priv = Ed25519PrivateKey.from_private_bytes(seed)
+    return priv.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode("ascii")
+
+
+def sign_chain_digest_ed25519(chain_sha256: str, private_key_pem: str) -> tuple[str, str]:
+    """Sign `chain_sha256` with an Ed25519 private key PEM, returning `(signature_b64url, public_key_pem)`."""
+    loaded = serialization.load_pem_private_key(private_key_pem.encode("ascii"), password=None)
+    if not isinstance(loaded, Ed25519PrivateKey):
+        raise TypeError("Expected an Ed25519 private key PEM.")
+    sig = loaded.sign(chain_sha256.encode("ascii"))
+    sig_b64 = base64.urlsafe_b64encode(sig).rstrip(b"=").decode("ascii")
+    pub_pem = loaded.public_key().public_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    ).decode("ascii")
+    return sig_b64, pub_pem
+
+
+def verify_chain_digest_ed25519(chain_sha256: str, signature_b64url: str, public_key_pem: str) -> bool:
+    """Verify an Ed25519 signature over `chain_sha256` against `public_key_pem`."""
+    if not signature_b64url or not public_key_pem:
+        return False
+    try:
+        loaded = serialization.load_pem_public_key(public_key_pem.encode("ascii"))
+        if not isinstance(loaded, Ed25519PublicKey):
+            return False
+        padded = signature_b64url + "=" * (-len(signature_b64url) % 4)
+        sig_bytes = base64.urlsafe_b64decode(padded.encode("ascii"))
+        loaded.verify(sig_bytes, chain_sha256.encode("ascii"))
+        return True
+    except (ValueError, InvalidSignature):
+        return False
 
 
 def compute_contract_sha256(contract: MonitoredServiceContract) -> str:
@@ -166,6 +311,8 @@ class ArbitrationEvidenceBundle:
     provenance: str = "automated_probe"
     vantage_host: str = ""
     contract_sha256: str = ""
+    signature_ed25519: str = ""
+    public_key_ed25519: str = ""
 
 
 def _compute_hashes(
@@ -187,7 +334,6 @@ def _compute_hashes(
         "ntp_clock_offset_ms": _normalize_offset_ms(ntp_clock_offset_ms),
         "raw_logs": list(raw_logs),
     }
-    # Bind extended chain-of-custody fields into SHA-256 while preserving backward compatibility for legacy rows
     if (
         ntp_sync_status != "unverified"
         or provenance != "automated_probe"
@@ -221,8 +367,9 @@ def freeze_evidence_bundle(
     provenance: str = "automated_probe",
     vantage_host: str = "",
     contract_sha256: str = "",
+    signing_private_key_pem: str | None = None,
 ) -> ArbitrationEvidenceBundle:
-    """Create an immutable SHA-256 hash-chained arbitration evidence bundle."""
+    """Create an immutable SHA-256 hash-chained (and optionally Ed25519-signed) arbitration evidence bundle."""
     ts_iso = (created_at_utc or datetime.now(UTC)).isoformat()
     logs_tuple = tuple(raw_logs)
     norm_offset = _normalize_offset_ms(ntp_clock_offset_ms)
@@ -238,6 +385,11 @@ def freeze_evidence_bundle(
         vantage_host=vantage_host,
         contract_sha256=contract_sha256,
     )
+    sig_b64 = ""
+    pub_pem = ""
+    if signing_private_key_pem:
+        sig_b64, pub_pem = sign_chain_digest_ed25519(chain_sha, signing_private_key_pem)
+
     return ArbitrationEvidenceBundle(
         bundle_id=bundle_id,
         incident_id=incident_id,
@@ -251,11 +403,16 @@ def freeze_evidence_bundle(
         provenance=provenance,
         vantage_host=vantage_host,
         contract_sha256=contract_sha256,
+        signature_ed25519=sig_b64,
+        public_key_ed25519=pub_pem,
     )
 
 
-def verify_evidence_chain(bundles: list[ArbitrationEvidenceBundle]) -> bool:
-    """Cryptographically verify every payload digest and chain link from GENESIS_HASH."""
+def verify_evidence_chain(
+    bundles: list[ArbitrationEvidenceBundle],
+    expected_public_key_pem: str | None = None,
+) -> bool:
+    """Cryptographically verify every SHA-256 payload/chain link and any Ed25519 signatures."""
     expected_prev = GENESIS_HASH
     for bundle in bundles:
         if bundle.prev_bundle_sha256 != expected_prev:
@@ -274,8 +431,76 @@ def verify_evidence_chain(bundles: list[ArbitrationEvidenceBundle]) -> bool:
         )
         if recomputed_payload != bundle.payload_sha256 or recomputed_chain != bundle.chain_sha256:
             return False
+        if expected_public_key_pem is not None:
+            if not verify_chain_digest_ed25519(
+                bundle.chain_sha256,
+                bundle.signature_ed25519,
+                expected_public_key_pem,
+            ):
+                return False
+        elif bundle.signature_ed25519 and not verify_chain_digest_ed25519(
+            bundle.chain_sha256,
+            bundle.signature_ed25519,
+            bundle.public_key_ed25519,
+        ):
+            return False
         expected_prev = bundle.chain_sha256
     return True
+
+
+def _build_fre_902_certification_text(
+    incident_id: str,
+    contract: MonitoredServiceContract,
+    bundles: list[ArbitrationEvidenceBundle],
+    contract_digest: str,
+) -> str:
+    terminal_chain = bundles[-1].chain_sha256 if bundles else GENESIS_HASH
+    vantage_hosts = sorted({b.vantage_host for b in bundles if b.vantage_host}) or ["unrecorded"]
+    provenances = sorted({b.provenance for b in bundles if b.provenance}) or ["automated_probe"]
+    ntp_sources = sorted({b.ntp_sync_status for b in bundles if b.ntp_sync_status}) or ["unverified"]
+    pub_keys = [b.public_key_ed25519 for b in bundles if b.public_key_ed25519]
+    pub_fp = (
+        hashlib.sha256(pub_keys[-1].encode("ascii")).hexdigest()
+        if pub_keys
+        else "unsigned_legacy_bundle"
+    )
+    exported_at = datetime.now(UTC).isoformat()
+
+    return (
+        "================================================================================\n"
+        "DRAFT CERTIFICATION OF ELECTRONIC SYSTEM RECORDS AND HASH-VERIFIED DATA COPY\n"
+        "PURSUANT TO FED. R. EVID. 902(13), 902(14), 803(6), AND 28 U.S.C. § 1746\n"
+        "================================================================================\n"
+        f"[IMPORTANT: {LEGAL_EVIDENTIARY_NOTICE}]\n\n"
+        "I, [CUSTODIAN FULL NAME], declare as follows:\n\n"
+        "1. I am employed by [ORGANIZATION LEGAL NAME] as [TITLE], and by virtue of my\n"
+        "   duties I am a qualified person familiar with the configuration, operation,\n"
+        "   time synchronization, access controls, and data-preservation architecture of\n"
+        "   our SLA PUNK automated network and service telemetry system.\n\n"
+        f"2. Pursuant to Fed. R. Evid. 902(13) and 803(6), the {len(bundles)} SHA-256 hash-chained\n"
+        f"   diagnostic bundle(s) for Incident `{incident_id}` ({contract.provider} —\n"
+        f"   {contract.name}, Service Identifier `{contract.service_identifier}`,\n"
+        f"   Account `{contract.account_number or 'N/A'}`) were recorded at or near the time\n"
+        "   of the monitored events by an automated electronic process (`sla-punk`) running\n"
+        f"   on vantage host(s) `{', '.join(vantage_hosts)}` (provenance: `{', '.join(provenances)}`;\n"
+        f"   clock discipline source(s): `{', '.join(ntp_sources)}`) in the regular course of\n"
+        "   operations, protected by database-level append-only triggers prohibiting\n"
+        "   modification or deletion of recorded evidence rows.\n\n"
+        f"3. Pursuant to Fed. R. Evid. 902(14), this archive (`arbitration_{incident_id}.zip`,\n"
+        f"   generated at `{exported_at}`) is authenticated via cryptographic SHA-256 and\n"
+        "   RFC 8032 Ed25519 digital identification:\n"
+        f"   - Breach-Time Contract Snapshot SHA-256 : {contract_digest}\n"
+        f"   - Terminal Evidence Chain SHA-256       : {terminal_chain}\n"
+        f"   - Ed25519 Public Key SHA-256 Fingerprint: {pub_fp}\n"
+        "   - Individual File Digests               : Verified via `sha256sum -c sha256sums.txt`\n\n"
+        "4. The files enclosed in this archive are accurate, complete, and unaltered\n"
+        "   duplicates of the electronic records generated and stored by the source system.\n\n"
+        "I declare under penalty of perjury under the laws of the United States of America\n"
+        "that the foregoing is true and correct. (28 U.S.C. § 1746)\n\n"
+        "Executed on: ______________________   Location: ______________________________\n\n"
+        "Signature  : _________________________________________________________________\n"
+        "Printed    : [CUSTODIAN FULL NAME], [TITLE]\n"
+    )
 
 
 def export_arbitration_zip(
@@ -319,13 +544,25 @@ def export_arbitration_zip(
         sort_keys=True,
     ).encode("utf-8")
 
+    pub_pems = [b.public_key_ed25519 for b in bundles if b.public_key_ed25519]
+    if pub_pems:
+        files_map["evidence_public_key.pem"] = pub_pems[-1].encode("ascii")
+
     for b in bundles:
         log_body = "\n---\n".join(b.raw_logs) + "\n"
         files_map[f"logs/{b.bundle_id}.log"] = log_body.encode("utf-8")
 
+    files_map["FRE_902_13_14_CERTIFICATION.txt"] = _build_fre_902_certification_text(
+        incident_id=incident_id,
+        contract=contract,
+        bundles=bundles,
+        contract_digest=contract_digest,
+    ).encode("utf-8")
+
     vantage_hosts = sorted({b.vantage_host for b in bundles if b.vantage_host}) or ["unrecorded"]
     provenances = sorted({b.provenance for b in bundles if b.provenance}) or ["automated_probe"]
     ntp_sources = sorted({b.ntp_sync_status for b in bundles if b.ntp_sync_status}) or ["unverified"]
+    signed_count = sum(1 for b in bundles if b.signature_ed25519)
 
     files_map["VERIFY.md"] = (
         f"# SLA PUNK Arbitration Evidence Package — `{incident_id}`\n\n"
@@ -338,7 +575,9 @@ def export_arbitration_zip(
         f"- **Telemetry Provenance:** `{', '.join(provenances)}`\n"
         f"- **NTP Clock Sync Source(s):** `{', '.join(ntp_sources)}`\n"
         f"- **Chain Integrity:** Verified ({len(bundles)} SHA-256 linked bundles, "
-        f"{len(audit_events or [])} append-only claim audit event(s))\n\n"
+        f"{signed_count} Ed25519-signed, "
+        f"{len(audit_events or [])} append-only claim audit event(s))\n"
+        "- **FRE 902(13)/(14) Draft Certificate:** `FRE_902_13_14_CERTIFICATION.txt`\n\n"
         "## Standalone Cryptographic Verification\n"
         "Run the standard POSIX checksum verifier inside this extracted folder:\n\n"
         "```bash\n"

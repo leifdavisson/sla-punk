@@ -155,6 +155,15 @@ class CreditTier(BaseModel):
         return self
 
 
+class ChronicOutageRule(BaseModel):
+    """Contractual Chronic Outage right-of-termination rule (penalty-free ETF exit)."""
+
+    rolling_window_days: int = Field(default=30, ge=1)
+    max_qualifying_incidents: int | None = Field(default=None, ge=1)
+    cumulative_downtime_hours_trigger: float | None = Field(default=None, gt=0.0)
+    single_outage_hours_trigger: float | None = Field(default=None, gt=0.0)
+
+
 class CreditRules(BaseModel):
     clock_starts_on: ClockStartsOn = ClockStartsOn.OUTAGE_START
     credit_issuance: CreditIssuance = CreditIssuance.MANUAL_CLAIM
@@ -166,6 +175,7 @@ class CreditRules(BaseModel):
     monthly_credit_cap_pct: float = Field(default=100.0, ge=0.0, le=100.0)
     required_claim_fields: list[str] = Field(default_factory=list)
     credit_tiers: list[CreditTier] = Field(default_factory=list)
+    chronic_outage_rule: ChronicOutageRule | None = None
 
     @field_validator("monthly_credit_cap_pct", mode="before")
     @classmethod

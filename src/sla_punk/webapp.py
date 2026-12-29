@@ -31,6 +31,7 @@ from sla_punk.evidence import (
     LEGAL_EVIDENTIARY_NOTICE,
     compute_contract_sha256,
     current_vantage_hostname,
+    derive_ed25519_private_key_pem_from_master_key,
     export_arbitration_zip,
     freeze_evidence_bundle,
     read_local_ntp_status,
@@ -42,6 +43,7 @@ from sla_punk.incidents import (
     IncidentRecord,
     compute_claim_deadlines,
     estimate_service_credit,
+    evaluate_chronic_outage_exit_eligibility,
 )
 from sla_punk.monitor import (
     AutomaticSlaMonitor,
@@ -158,6 +160,13 @@ _DASHBOARD_TMPL = """
   <div style="background:#b91c1c;color:#ffffff;padding:1rem 1.25rem;border-radius:0.5rem;margin-bottom:1rem;font-weight:600;">
     ACTION REQUIRED IMMEDIATELY — Outage clock does not start until NOC ticket is opened!
     ({{ banner.service_name }} / {{ banner.service_id }} — Incident <a href="/incidents/{{ banner.incident_id }}" style="color:#fef08a;text-decoration:underline;">{{ banner.incident_id }}</a>)
+  </div>
+{% endfor %}
+
+{% for cb in chronic_breaches %}
+  <div style="background:#7c2d12;color:#fef3c7;padding:1rem 1.25rem;border-radius:0.5rem;margin-bottom:1rem;font-weight:600;">
+    CHRONIC BREACH — ETF-FREE EXIT ELIGIBLE: <strong>{{ cb.service_name }}</strong> (<code>{{ cb.service_id }}</code>)
+    triggered contractual Chronic Outage threshold ({{ cb.reasons_text }}). Review multi-incident SHA-256 bundles with counsel.
   </div>
 {% endfor %}
 
@@ -1026,6 +1035,17 @@ def create_app(
             )
 
         raw_incidents = db.list_incidents()
+        chronic_breaches = []
+        for c in contracts:
+            chron = evaluate_chronic_outage_exit_eligibility(c, raw_incidents)
+            if chron.eligible_for_etf_free_termination:
+                chronic_breaches.append(
+                    {
+                        "service_name": c.name,
+                        "service_id": c.service_identifier,
+                        "reasons_text": "; ".join(chron.trigger_reasons),
+                    }
+                )
         incident_rows = []
         for row in raw_incidents:
             inc_contract = contract_map.get(row["service_identifier"])
@@ -1053,6 +1073,7 @@ def create_app(
             incidents=raw_incidents,
             incident_rows=incident_rows,
             urgent_banners=urgent_banners,
+            chronic_breaches=chronic_breaches,
             total_estimated_usd=total_est_usd,
             total_service_days=int(total_days),
             total_approved_usd=total_approved,
@@ -1196,6 +1217,10 @@ def create_app(
             max_warn_offset_ms=float(sys_cfg.evidence_and_retention.max_warn_ntp_offset_ms)
         )
         prev_hash = db.get_latest_evidence_hash(inc_id)
+        signing_pem = (
+            os.environ.get("SLA_PUNK_EVIDENCE_PRIVATE_KEY", "").strip()
+            or derive_ed25519_private_key_pem_from_master_key(resolved_key)
+        )
         bundle = freeze_evidence_bundle(
             bundle_id=f"EV-{uuid.uuid4().hex[:8].upper()}",
             incident_id=inc_id,
@@ -1207,6 +1232,7 @@ def create_app(
             provenance="manual_operator_entry",
             vantage_host=current_vantage_hostname(),
             contract_sha256=compute_contract_sha256(contract),
+            signing_private_key_pem=signing_pem,
         )
         db.append_evidence_bundle(bundle)
         return RedirectResponse(url=f"/incidents/{inc_id}", status_code=303)

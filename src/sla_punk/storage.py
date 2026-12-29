@@ -114,7 +114,9 @@ class SqliteStorageEngine:
                     ntp_sync_status TEXT NOT NULL DEFAULT 'unverified',
                     provenance TEXT NOT NULL DEFAULT 'automated_probe',
                     vantage_host TEXT NOT NULL DEFAULT '',
-                    contract_sha256 TEXT NOT NULL DEFAULT ''
+                    contract_sha256 TEXT NOT NULL DEFAULT '',
+                    signature_ed25519 TEXT NOT NULL DEFAULT '',
+                    public_key_ed25519 TEXT NOT NULL DEFAULT ''
                 );
 
                 CREATE TRIGGER IF NOT EXISTS trg_arbitration_evidence_no_update
@@ -235,6 +237,8 @@ class SqliteStorageEngine:
             )
             self._ensure_column(conn, "arbitration_evidence", "vantage_host", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "arbitration_evidence", "contract_sha256", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "arbitration_evidence", "signature_ed25519", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "arbitration_evidence", "public_key_ed25519", "TEXT NOT NULL DEFAULT ''")
 
     def upsert_contract(self, contract: MonitoredServiceContract, now_utc: datetime | None = None) -> None:
         ts = (now_utc or datetime.now(UTC)).isoformat()
@@ -627,8 +631,9 @@ class SqliteStorageEngine:
                 INSERT INTO arbitration_evidence (
                     bundle_id, incident_id, created_at_utc, ntp_clock_offset_ms,
                     raw_logs_json, prev_bundle_sha256, payload_sha256, chain_sha256,
-                    ntp_sync_status, provenance, vantage_host, contract_sha256
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ntp_sync_status, provenance, vantage_host, contract_sha256,
+                    signature_ed25519, public_key_ed25519
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     bundle.bundle_id,
@@ -643,6 +648,8 @@ class SqliteStorageEngine:
                     bundle.provenance,
                     bundle.vantage_host,
                     bundle.contract_sha256,
+                    bundle.signature_ed25519,
+                    bundle.public_key_ed25519,
                 ),
             )
 
@@ -673,6 +680,8 @@ class SqliteStorageEngine:
                     provenance=str(row.get("provenance") or "automated_probe"),
                     vantage_host=str(row.get("vantage_host") or ""),
                     contract_sha256=str(row.get("contract_sha256") or ""),
+                    signature_ed25519=str(row.get("signature_ed25519") or ""),
+                    public_key_ed25519=str(row.get("public_key_ed25519") or ""),
                 )
             )
         return bundles
@@ -1082,7 +1091,9 @@ class PostgresStorageEngine:
                 ntp_sync_status TEXT NOT NULL DEFAULT 'unverified',
                 provenance TEXT NOT NULL DEFAULT 'automated_probe',
                 vantage_host TEXT NOT NULL DEFAULT '',
-                contract_sha256 TEXT NOT NULL DEFAULT ''
+                contract_sha256 TEXT NOT NULL DEFAULT '',
+                signature_ed25519 TEXT NOT NULL DEFAULT '',
+                public_key_ed25519 TEXT NOT NULL DEFAULT ''
             )
             """,
             """
@@ -1546,8 +1557,9 @@ class PostgresStorageEngine:
                 INSERT INTO arbitration_evidence (
                     bundle_id, incident_id, created_at_utc, ntp_clock_offset_ms,
                     raw_logs_json, prev_bundle_sha256, payload_sha256, chain_sha256,
-                    ntp_sync_status, provenance, vantage_host, contract_sha256
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ntp_sync_status, provenance, vantage_host, contract_sha256,
+                    signature_ed25519, public_key_ed25519
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
                     bundle.bundle_id,
@@ -1562,6 +1574,8 @@ class PostgresStorageEngine:
                     bundle.provenance,
                     bundle.vantage_host,
                     bundle.contract_sha256,
+                    bundle.signature_ed25519,
+                    bundle.public_key_ed25519,
                 ),
             )
 
@@ -1583,6 +1597,8 @@ class PostgresStorageEngine:
                 provenance=str(r.get("provenance") or "automated_probe"),
                 vantage_host=str(r.get("vantage_host") or ""),
                 contract_sha256=str(r.get("contract_sha256") or ""),
+                signature_ed25519=str(r.get("signature_ed25519") or ""),
+                public_key_ed25519=str(r.get("public_key_ed25519") or ""),
             )
             for r in rows
         ]

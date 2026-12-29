@@ -10,8 +10,22 @@ and all releases are distributed under the [GNU Affero General Public License v3
 
 ## [Unreleased]
 
+### Added
+- **RFC 8032 Ed25519 Asymmetric Evidence Signing & Off-Host Witness Streaming (`BKL-07` / `BKL-17`):**
+  - Added `sla-punk init-signing-key`, `sla-punk verify-evidence --public-key`, `SLA_PUNK_EVIDENCE_PRIVATE_KEY` support (with HKDF/SHA-256 deterministic fallback from `SLA_PUNK_MASTER_KEY`), `evidence_public_key.pem` ZIP inclusion, and `WebhookTargetType.EVIDENCE_WITNESS` real-time signed hash-receipt streaming to defeat root-admin `GENESIS_HASH` replay attacks.
+- **Container-Native Linux Kernel `ntp_adjtime()` Clock Reader (`BKL-15`):**
+  - Added zero-binary `read_linux_kernel_ntp_adjtime()` via stdlib `ctypes` so slim Docker containers read kernel NTP PLL synchronization and millisecond offset directly without needing `chronyc` or `timedatectl` inside the container image.
+- **Automated FRE Rule 902(13) & 902(14) (`28 U.S.C. § 1746`) Custodian Certificate (`BKL-12`):**
+  - Every `arbitration_<INC>.zip` now includes a pre-populated, `sha256sums.txt`-verified `FRE_902_13_14_CERTIFICATION.txt` custodian declaration alongside `VERIFY.md`.
+- **Chronic Outage Penalty-Free ETF Termination Detector & `mttr_hours` Breach Engine (`BKL-11` / `BKL-02`):**
+  - Added `credit_rules.chronic_outage_rule`, `evaluate_chronic_outage_exit_eligibility()`, Dashboard `CHRONIC BREACH — ETF-FREE EXIT ELIGIBLE` legal alerts, and `evaluate_mttr_breach()` / `mttr_breach_count` tracking.
+- **Custom Fiscal Cycle Anchors, Rolling 30-Day PAYG & Per-Currency CBO Subtotals (`BKL-01`):**
+  - Wired `billing.billing_cycle_anchor_day`, `billing.period_type: rolling_30d_prior_to_incident`, and `MonthlyCboReport.totals_by_currency` (`USD`, `CNY`, `EUR`, `GBP`, etc.) in `sla_punk.reporting`.
+- **Verified Legal Precedent Dossier & Litigation Hold Register:**
+  - Added `docs/legal-evidence-and-litigation-log.md` and enforced `--enforce-auth` (`SLA_PUNK_ENFORCE_AUTH=1`) by default in `Dockerfile` and `docker-compose.yml` (`BKL-16`, *In re Vee Vinhnee* compliance).
+
 ### Planned
-- See [BACKLOG.md](./BACKLOG.md) for prioritized `v0.3.0` (CBO Financial Precision & ITSM Ticketing Sync) and `v1.0.0` (Multi-Vantage mTLS Agents & RFC 3161 Trusted Timestamping) items.
+- See [BACKLOG.md](./BACKLOG.md) for remaining `v0.3.0` and `v1.0.0` items (`BKL-03`..`BKL-10`, `BKL-13`..`BKL-14`).
 
 ---
 

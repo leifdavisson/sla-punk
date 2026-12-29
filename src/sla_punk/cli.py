@@ -18,6 +18,7 @@ from sla_punk.auth_and_mail import generate_master_key, hash_break_glass_passwor
 from sla_punk.evidence import (
     LEGAL_EVIDENTIARY_NOTICE,
     export_arbitration_zip,
+    generate_ed25519_keypair_pem,
     verify_evidence_chain,
 )
 from sla_punk.monitor import evaluate_probe_against_sla_targets
@@ -170,6 +171,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("init-key", help="Generate a new SLA_PUNK_MASTER_KEY for .env.")
 
+    p_sig = sub.add_parser(
+        "init-signing-key",
+        help="Generate an RFC 8032 Ed25519 private/public PEM keypair for asymmetric evidence signing.",
+    )
+    p_sig.add_argument("--private-out", type=Path, required=True, help="Output path for Ed25519 private key PEM (0600).")
+    p_sig.add_argument("--public-out", type=Path, required=True, help="Output path for Ed25519 public key PEM.")
+
     p_hash = sub.add_parser(
         "hash-password",
         help="Generate an RFC 7914 scrypt password hash for SLA_PUNK_BREAKGLASS_PASSWORD_HASH.",
@@ -184,8 +192,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_del.add_argument("--service-id", required=True, help="Service / Circuit / Draft identifier to delete.")
     p_del.add_argument("--db", type=Path, default=Path("data/slapunk.sqlite3"))
 
-    p_ver = sub.add_parser("verify-evidence", help="Cryptographically verify SHA-256 evidence chain.")
+    p_ver = sub.add_parser("verify-evidence", help="Cryptographically verify SHA-256 & Ed25519 evidence chain.")
     p_ver.add_argument("--incident-id", required=True)
+    p_ver.add_argument("--public-key", type=Path, default=None, help="Optional pinned Ed25519 public key PEM.")
     p_ver.add_argument("--db", type=Path, default=Path("data/slapunk.sqlite3"))
 
     p_exp = sub.add_parser(
@@ -254,6 +263,15 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
     if args.command == "init-key":
         print(generate_master_key())
         return 0
+    if args.command == "init-signing-key":
+        priv_pem, pub_pem = generate_ed25519_keypair_pem()
+        args.private_out.parent.mkdir(parents=True, exist_ok=True)
+        args.public_out.parent.mkdir(parents=True, exist_ok=True)
+        args.private_out.write_text(priv_pem, encoding="utf-8")
+        os.chmod(args.private_out, 0o600)
+        args.public_out.write_text(pub_pem, encoding="utf-8")
+        print(f"[GENERATED] Ed25519 private key: {args.private_out} | public key: {args.public_out}")
+        return 0
     if args.command == "hash-password":
         pw = args.password if args.password is not None else getpass.getpass("Break-Glass Admin Password: ")
         if not pw:
@@ -315,10 +333,11 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
         if not bundles:
             print(f"No evidence bundles found for {args.incident_id}", file=sys.stderr)
             return 1
-        if verify_evidence_chain(bundles):
-            print(f"[VERIFIED] Incident {args.incident_id}: {len(bundles)} SHA-256 chain link(s) intact.")
+        pub_pem = args.public_key.read_text(encoding="utf-8") if args.public_key is not None else None
+        if verify_evidence_chain(bundles, expected_public_key_pem=pub_pem):
+            print(f"[VERIFIED] Incident {args.incident_id}: {len(bundles)} SHA-256/Ed25519 chain link(s) intact.")
             return 0
-        print(f"[TAMPERED] Incident {args.incident_id}: SHA-256 chain verification FAILED!", file=sys.stderr)
+        print(f"[TAMPERED] Incident {args.incident_id}: SHA-256/Ed25519 chain verification FAILED!", file=sys.stderr)
         return 2
     if args.command == "export-evidence":
         db = create_storage_engine(db_path=args.db)

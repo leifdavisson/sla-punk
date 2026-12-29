@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import os
 import time
 import uuid
 from collections.abc import Callable
@@ -18,11 +19,13 @@ from sla_punk.evidence import (
     ArbitrationEvidenceBundle,
     compute_contract_sha256,
     current_vantage_hostname,
+    derive_ed25519_private_key_pem_from_master_key,
     freeze_evidence_bundle,
     read_local_ntp_status,
 )
 from sla_punk.exporters import (
     WebhookTargetType,
+    build_evidence_witness_receipt,
     build_webhook_payload,
     dispatch_webhook_with_retry,
 )
@@ -328,13 +331,15 @@ class AutomaticSlaMonitor:
             credit_str = f"${credit_est.credit_amount:,.2f} {credit_est.credit_unit}"
 
         for row in targets:
+            ttype = WebhookTargetType(row["target_type"])
+            if ttype == WebhookTargetType.EVIDENCE_WITNESS:
+                continue
             url = decrypt_secret(row["encrypted_url"], self.master_key)
             rkey = (
                 decrypt_secret(row["encrypted_routing_key"], self.master_key)
                 if row.get("encrypted_routing_key")
                 else None
             )
-            ttype = WebhookTargetType(row["target_type"])
             payload = build_webhook_payload(
                 target_type=ttype,
                 contract=contract,
@@ -344,6 +349,31 @@ class AutomaticSlaMonitor:
                 event_state=event_state,
             )
             await dispatch_webhook_with_retry(url, payload, max_attempts=2, transport=self._http_transport)
+
+    async def _stream_off_host_witness_receipt(
+        self,
+        contract: MonitoredServiceContract,
+        bundle: ArbitrationEvidenceBundle,
+    ) -> None:
+        if not hasattr(self.storage, "list_webhook_targets"):
+            return
+        witness_targets = [
+            r
+            for r in self.storage.list_webhook_targets(only_enabled=True)
+            if r["target_type"] == WebhookTargetType.EVIDENCE_WITNESS.value
+        ]
+        if not witness_targets:
+            return
+        receipt = build_evidence_witness_receipt(bundle, contract)
+        for row in witness_targets:
+            url = decrypt_secret(row["encrypted_url"], self.master_key)
+            await dispatch_webhook_with_retry(url, receipt, max_attempts=2, transport=self._http_transport)
+
+    def _resolve_signing_key_pem(self) -> str:
+        env_pem = os.environ.get("SLA_PUNK_EVIDENCE_PRIVATE_KEY", "").strip()
+        if env_pem:
+            return env_pem
+        return derive_ed25519_private_key_pem_from_master_key(self.master_key)
 
     def _freeze_and_store_incident_bundle(
         self,
@@ -369,6 +399,7 @@ class AutomaticSlaMonitor:
             provenance="automated_probe",
             vantage_host=current_vantage_hostname(),
             contract_sha256=compute_contract_sha256(contract),
+            signing_private_key_pem=self._resolve_signing_key_pem(),
         )
         self.storage.append_evidence_bundle(bundle)
         return bundle
@@ -467,7 +498,8 @@ class AutomaticSlaMonitor:
                     f"[Pre-Outage Healthy Bookend]\n{self._last_healthy_log.pop(sid)}",
                     *logs_to_freeze,
                 ]
-            self._freeze_and_store_incident_bundle(contract, inc, logs_to_freeze, ts)
+            bundle = self._freeze_and_store_incident_bundle(contract, inc, logs_to_freeze, ts)
+            await self._stream_off_host_witness_receipt(contract, bundle)
 
             if not had_active_incident:
                 all_bundles = self.storage.list_evidence_bundles(inc.incident_id)
@@ -488,12 +520,13 @@ class AutomaticSlaMonitor:
             self._staged_logs.pop(sid, None)
             recovery_summary = "\n".join(healthy_cycle_logs) or f"[{ts.isoformat()}] Recovery confirmed."
             self._last_healthy_log[sid] = recovery_summary
-            self._freeze_and_store_incident_bundle(
+            rec_bundle = self._freeze_and_store_incident_bundle(
                 contract,
                 inc_after_ok,
                 [f"[Post-Outage Recovery Bookend]\n{recovery_summary}"],
                 ts,
             )
+            await self._stream_off_host_witness_receipt(contract, rec_bundle)
             await self._dispatch_webhooks_for_incident(contract, inc_after_ok, event_state="resolved")
             return "incident_resolved"
         return "incident_open"
@@ -546,7 +579,8 @@ class AutomaticSlaMonitor:
 
         self.storage.upsert_incident(inc, now_utc=ts, contract=contract)
         logs_to_freeze = self._staged_logs.pop(sid, []) or heavy_logs
-        self._freeze_and_store_incident_bundle(contract, inc, logs_to_freeze, ts)
+        h_bundle = self._freeze_and_store_incident_bundle(contract, inc, logs_to_freeze, ts)
+        await self._stream_off_host_witness_receipt(contract, h_bundle)
         if not had_active:
             all_bundles = self.storage.list_evidence_bundles(inc.incident_id)
             await self._dispatch_packages_via_active_relay(contract, inc, all_bundles)

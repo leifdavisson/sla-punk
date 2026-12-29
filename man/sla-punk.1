@@ -48,6 +48,12 @@ sla\-punk \- contract\-driven circuit, cloud, SSO, website, and API SLA complian
 .br
 .B sla\-punk init\-key
 .br
+.B sla\-punk init\-signing\-key
+.B \-\-private\-out
+.I priv.pem
+.B \-\-public\-out
+.I pub.pem
+.br
 .B sla\-punk hash\-password
 .RB [ \-\-password
 .IR secret ]
@@ -61,6 +67,8 @@ sla\-punk \- contract\-driven circuit, cloud, SSO, website, and API SLA complian
 .B sla\-punk verify\-evidence
 .B \-\-incident\-id
 .I id
+.RB [ \-\-public\-key
+.IR pub.pem ]
 .RB [ \-\-db
 .IR sqlite_file ]
 .br
@@ -153,6 +161,13 @@ Generate a cryptographically random 32\-byte URL\-safe Base64 Fernet master key 
 in
 .IR .env .
 .TP
+.B init\-signing\-key
+Generate an RFC 8032 Ed25519 PKCS#8 private key
+.RI ( 0600
+permissions) and SubjectPublicKeyInfo public key PEM pair for asymmetric evidence signing. Escrow
+.B \-\-public\-out
+off\-host so third\-party arbitrators can verify that no local root administrator forged or re\-hashed evidence bundles.
+.TP
 .B hash\-password
 Generate an RFC 7914 memory\-hard
 .B scrypt
@@ -236,6 +251,12 @@ during local template development.
 .TP
 .B SLA_PUNK_MASTER_KEY
 32\-byte URL\-safe Base64 Fernet master key used to encrypt OIDC client secrets, Microsoft Graph credentials, and SMTP passwords at rest and to derive HMAC\-SHA256 session signing keys.
+.TP
+.B SLA_PUNK_EVIDENCE_PRIVATE_KEY
+Optional PEM\-encoded RFC 8032 Ed25519 private key used to sign every frozen
+.I chain_sha256
+digest (falls back to a deterministic Ed25519 key derived from
+.BR SLA_PUNK_MASTER_KEY ).
 .TP
 .B SLA_PUNK_DB_PATH
 Override default SQLite database path (default:

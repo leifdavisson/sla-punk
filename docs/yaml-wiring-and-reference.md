@@ -86,10 +86,10 @@ Every declaration below is validated in `src/sla_punk/schema.py`. The **Wiring S
 ### 2.2 `billing` (`BillingConfig`)
 | YAML Field | Type / Default | Wiring Status | Runtime Wiring & Purpose |
 |---|---|---|---|
-| `period_type` | `BillingPeriodType` (`calendar_month`) | **Reserved / Roadmap Declaration** | Captures `calendar_month` vs. `rolling_30d_prior_to_incident` (used by metered Pay-As-You-Go contracts such as Azure and 21Vianet Online Services). Preserved in `contract_snapshot.yaml` so CBO analysts compute the exact 30-day metered fee base prior to the incident; `generate_monthly_cbo_report()` currently aggregates by UTC calendar month (`43,200` standard minutes in rapid single-incident previews). |
+| `period_type` | `BillingPeriodType` (`calendar_month`) | **Active (Wired End-to-End)** | Evaluates `calendar_month` vs. `rolling_30d_prior_to_incident` (`43,200`-minute rolling PAYG denominator used by metered Azure and 21Vianet contracts) in `generate_monthly_cbo_report()`. |
 | `monthly_recurring_charge` | `float \| null` (`null`) | **Active (Wired End-to-End)** | Multiplied against matched `pct_mrc` credit tiers (capped at `monthly_credit_cap_pct`) in `estimate_service_credit()`, Dashboard exposure cards, CBO emails, and Monthly CBO CSV/PDF reports. |
-| `currency` | `str` (`"USD"`) | **Active (Wired End-to-End)** | Returned in `CreditEstimate.credit_unit` and rendered in Help Desk & CBO breach notifications (`$145.00 USD` or `1,000.00 CNY`). Note: Summary dashboard totals and `MonthlyCboReport` aggregate monetary figures assuming a single primary organization reporting currency. |
-| `billing_cycle_anchor_day` | `int \| null` (`1`, `1..28`) | **Reserved / Roadmap Declaration** | Records non-1st-of-month invoice anchor dates (or `null` for rolling 30-day PAYG contracts). Stored in `contract_snapshot.yaml` for CBO invoice reconciliation (`invoice_verified` stage); reserved for custom fiscal-cycle windowing in `reporting.py`. |
+| `currency` | `str` (`"USD"`) | **Active (Wired End-to-End)** | Returned in `CreditEstimate.credit_unit`, rendered in breach notifications, and bucketed into separate per-currency subtotals (`MonthlyCboReport.totals_by_currency`) so non-USD contracts (`CNY`, `EUR`, `GBP`) are never summed blindly into USD totals. |
+| `billing_cycle_anchor_day` | `int \| null` (`1`, `1..28`) | **Active (Wired End-to-End)** | Shifts the service's fiscal reporting window `[YYYY-MM-anchor, next_month-anchor)` in `generate_monthly_cbo_report()` for non-1st invoice cycles. |
 
 ### 2.3 `probe_config` (`ProbeConfig`)
 | YAML Field | Type / Default | Wiring Status | Runtime Wiring & Purpose |
@@ -123,7 +123,7 @@ Every declaration below is validated in `src/sla_punk/schema.py`. The **Wiring S
 | `min_throughput_mbps` | `float \| null` (`null`) | **Active (Wired End-to-End)** | Minimum bandwidth floor (Mbps) measured by `iperf3` (`run_heavy_probe_cycle`), evaluated in `evaluate_probe_against_sla_targets()` and displayed in Dashboard telemetry summaries. |
 | `max_http_error_rate_pct` | `float \| null` (`null`) | **Active (Wired End-to-End)** | Maximum rolling HTTP error percentage evaluated across recent `http_endpoint` samples by `evaluate_rolling_http_error_rate()` in both `AutomaticSlaMonitor` and the Dashboard (`DEGRADED` badge). |
 | `min_continuous_outage_minutes` | `float \| null` (`null`) | **Active (Wired End-to-End)** | Minimum continuous outage floor before an event counts as claimable downtime (e.g., Twilio `5.0` min, Zayo `1.0` min, ExpressRoute `0.5` min). Enforced in `estimate_service_credit()` and `generate_monthly_cbo_report()` (shorter blips are bucketed into `excluded_downtime_minutes`). |
-| `mttr_hours` | `float \| null` (`null`) | **Reserved / Roadmap Declaration** | Contractual Mean Time To Repair guarantee (e.g., `4.0` hours for fiber cuts on AT&T ADI, Spectrum DFI, Verizon IDS, Lumen, and Zayo). Preserved in `contract_snapshot.yaml` for CBO dispute review; reserved for dedicated MTTR-exceeded escalation tiers in carriers with separate repair-time credit tables. |
+| `mttr_hours` | `float \| null` (`null`) | **Active (Wired End-to-End)** | Contractual Mean Time To Repair guarantee (e.g., `4.0` hours for fiber cuts on AT&T ADI, Spectrum DFI, Verizon IDS, Lumen, and Zayo). Evaluated by `evaluate_mttr_breach()` and tallied in `MonthlyServiceReportRow.mttr_breach_count` / CSV exports. |
 
 ### 2.6 `credit_rules` (`CreditRules`)
 | YAML Field | Type / Default | Wiring Status | Runtime Wiring & Purpose |
@@ -138,6 +138,7 @@ Every declaration below is validated in `src/sla_punk/schema.py`. The **Wiring S
 | `monthly_credit_cap_pct` | `float` (`100.0`, `0..100`) | **Active (Wired End-to-End)** | Caps maximum monthly percentage credit payout in `estimate_service_credit()` (e.g., `50%` on Comcast EDI and Fastly). |
 | `required_claim_fields` | `list[str]` (`[]`) | **Active (Wired End-to-End)** | Mandatory vendor claim items (such as 21Vianet's 5-part rejection checklist) rendered directly inside Help Desk emails and the Incident Detail page. |
 | `credit_tiers` | `list[CreditTier]` (`[]`) | **Active (Wired End-to-End)** | Sliding-scale credit schedule evaluated by `estimate_service_credit()` (Section 2.7). Required when `sla_tier_mode: contractual` and target/ID are populated. |
+| `chronic_outage_rule` | `ChronicOutageRule \| null` (`null`) | **Active (Wired End-to-End)** | Evaluates Chronic Outage right-of-termination thresholds (`rolling_window_days`, `max_qualifying_incidents`, `cumulative_downtime_hours_trigger`, `single_outage_hours_trigger`) via `evaluate_chronic_outage_exit_eligibility()` and raises `CHRONIC BREACH — ETF-FREE EXIT ELIGIBLE` banners on the Dashboard. |
 
 ### 2.7 `credit_rules.credit_tiers[]` (`CreditTier`)
 | YAML Field | Type / Default | Wiring Status | Runtime Wiring & Purpose |
