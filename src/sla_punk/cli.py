@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import getpass
 import os
 import sys
 from collections.abc import Sequence
@@ -12,7 +13,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from sla_punk.auth_and_mail import generate_master_key
+from sla_punk.auth_and_mail import generate_master_key, hash_break_glass_password
 from sla_punk.evidence import (
     LEGAL_EVIDENTIARY_NOTICE,
     export_arbitration_zip,
@@ -25,7 +26,6 @@ from sla_punk.schema import (
     ContractImportError,
     MonitoredServiceContract,
     resolve_system_config,
-    validate_contract_yaml,
     validate_contracts_yaml_str,
 )
 from sla_punk.setup_wizard import (
@@ -68,7 +68,9 @@ def _cmd_validate(path: Path) -> int:
 def _cmd_schedule_preview(path: Path) -> int:
     sys_cfg = resolve_system_config()
     files = _collect_yaml_files(path)
-    contracts: list[MonitoredServiceContract] = [validate_contract_yaml(f) for f in files]
+    contracts: list[MonitoredServiceContract] = []
+    for f in files:
+        contracts.extend(validate_contracts_yaml_str(f.read_text(encoding="utf-8")))
     slots = compute_staggered_offsets(contracts, min_gap_sec=sys_cfg.scheduler.min_same_interface_gap_sec)
     for slot in slots:
         kind = "HEAVY" if slot.is_heavy_probe else "LIGHT"
@@ -166,6 +168,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("init-key", help="Generate a new SLA_PUNK_MASTER_KEY for .env.")
 
+    p_hash = sub.add_parser(
+        "hash-password",
+        help="Generate an RFC 7914 scrypt password hash for SLA_PUNK_BREAKGLASS_PASSWORD_HASH.",
+    )
+    p_hash.add_argument(
+        "--password",
+        default=None,
+        help="Password to hash (omit to enter interactively via hidden prompt without shell history).",
+    )
+
     p_del = sub.add_parser("delete", help="Remove a monitored contract by service_identifier.")
     p_del.add_argument("--service-id", required=True, help="Service / Circuit / Draft identifier to delete.")
     p_del.add_argument("--db", type=Path, default=Path("data/slapunk.sqlite3"))
@@ -211,6 +223,13 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
     if args.command == "init-key":
         print(generate_master_key())
         return 0
+    if args.command == "hash-password":
+        pw = args.password if args.password is not None else getpass.getpass("Break-Glass Admin Password: ")
+        if not pw:
+            print("Password cannot be empty.", file=sys.stderr)
+            return 1
+        print(hash_break_glass_password(pw))
+        return 0
     if args.command == "delete":
         db = SqliteStorageEngine(args.db)
         db.init_schema()
@@ -224,16 +243,20 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
     if args.command == "schedule" and args.schedule_cmd == "preview":
         return _cmd_schedule_preview(args.path)
     if args.command == "probe" and args.probe_cmd == "run":
-        contract = validate_contract_yaml(args.contract)
-        return asyncio.run(
-            _execute_contract_probes(
-                contract=contract,
-                target_override=args.target,
-                db_path=args.db,
-                include_heavy=args.include_heavy,
-                plugins_dir=args.plugins_dir,
+        contracts = validate_contracts_yaml_str(args.contract.read_text(encoding="utf-8"))
+        worst_rc = 0
+        for contract in contracts:
+            rc = asyncio.run(
+                _execute_contract_probes(
+                    contract=contract,
+                    target_override=args.target,
+                    db_path=args.db,
+                    include_heavy=args.include_heavy,
+                    plugins_dir=args.plugins_dir,
+                )
             )
-        )
+            worst_rc = max(worst_rc, rc)
+        return worst_rc
     if args.command == "setup-sso":
         key = os.environ.get("SLA_PUNK_MASTER_KEY") or generate_master_key()
         db = SqliteStorageEngine(args.db)

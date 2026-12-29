@@ -85,8 +85,6 @@ _BASE_LAYOUT = """<!DOCTYPE html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{ title }} — SLA PUNK Operations Portal</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script src="https://unpkg.com/htmx.org@2.0.4"></script>
   <style>
     body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: #f8fafc; color: #0f172a; }
     .card { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 0.5rem; padding: 1.25rem; margin-bottom: 1.25rem; }
@@ -235,7 +233,7 @@ _DASHBOARD_TMPL = """
       </tbody>
     </table>
   {% else %}
-    <p style="color:#64748b;">No services configured yet. Import a contract YAML or load one of the 24 provider presets.</p>
+    <p style="color:#64748b;">No services configured yet. Import a contract YAML or load one of the 29 provider presets.</p>
   {% endif %}
 </div>
 
@@ -430,7 +428,9 @@ async function copyAiPrompt() {
     setTimeout(() => { btn.textContent = 'Copy AI Instructions to Clipboard'; }, 3500);
   } catch (err) {
     fallbackCopyText(promptToCopy);
+    btn.textContent = 'Copied! Ready for Step 2';
     statusEl.textContent = 'Copied! (If nothing pastes, open the preview box above and press Ctrl+C.)';
+    setTimeout(() => { btn.textContent = 'Copy AI Instructions to Clipboard'; }, 3500);
   }
 }
 
@@ -476,7 +476,9 @@ async function copyTestPlanPrompt() {
     setTimeout(() => { btn.textContent = 'Copy API/SLA Test-Plan Prompt'; }, 3500);
   } catch (err) {
     fallbackCopyText(text);
+    btn.textContent = 'Copied Test-Plan Prompt!';
     statusEl.textContent = 'Copied!';
+    setTimeout(() => { btn.textContent = 'Copy API/SLA Test-Plan Prompt'; }, 3500);
   }
 }
 </script>
@@ -659,6 +661,11 @@ _SSO_SETUP_TMPL = """
 
 _LOGIN_TMPL = """
 <div style="max-width:540px;margin:2rem auto;">
+  {% if auth_error %}
+    <div style="background:#fef2f2;border:1px solid #ef4444;color:#991b1b;padding:0.85rem 1rem;border-radius:0.5rem;margin-bottom:1rem;font-weight:600;">
+      {{ auth_error }}
+    </div>
+  {% endif %}
   <div class="card">
     <h2 style="font-size:1.2rem;font-weight:700;margin-bottom:0.5rem;">Sign In with Organization SSO (OIDC)</h2>
     <p style="color:#475569;font-size:0.9rem;margin-bottom:1rem;">Use Google Workspace, Microsoft Entra ID, or Okta single sign-on.</p>
@@ -793,7 +800,14 @@ def create_app(
         user_ok = hmac.compare_digest(username.strip(), resolved_bg_user)
         pw_ok = bool(resolved_bg_hash) and verify_break_glass_password(password, resolved_bg_hash)
         if not (user_ok and pw_ok):
-            return HTMLResponse("Invalid break-glass credentials.", status_code=401)
+            resp_err = _render_page(
+                jinja_env,
+                "Sign In",
+                _LOGIN_TMPL,
+                auth_error="Invalid break-glass username or password.",
+            )
+            resp_err.status_code = 401
+            return resp_err
 
         tok = session_mgr.issue_token(
             email=resolved_bg_user,

@@ -48,6 +48,10 @@ sla\-punk \- contract\-driven circuit, cloud, SSO, website, and API SLA complian
 .br
 .B sla\-punk init\-key
 .br
+.B sla\-punk hash\-password
+.RB [ \-\-password
+.IR secret ]
+.br
 .B sla\-punk delete
 .B \-\-service\-id
 .I identifier
@@ -144,6 +148,19 @@ Generate a cryptographically random 32\-byte URL\-safe Base64 Fernet master key 
 .B SLA_PUNK_MASTER_KEY
 in
 .IR .env .
+.TP
+.B hash\-password
+Generate an RFC 7914 memory\-hard
+.B scrypt
+password hash
+.RI ( scrypt$16384$8$1$<salt>$<dk> )
+suitable for
+.B SLA_PUNK_BREAKGLASS_PASSWORD_HASH
+in
+.IR .env .
+Omit
+.B \-\-password
+to enter the password interactively via a hidden terminal prompt without recording it in shell history.
 .TP
 .B delete
 Remove an active or draft contract and its raw rolling ping metrics by
