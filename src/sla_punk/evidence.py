@@ -8,6 +8,7 @@ import ctypes
 import ctypes.util
 import hashlib
 import json
+import re
 import secrets
 import shutil
 import socket
@@ -593,7 +594,8 @@ def export_arbitration_zip(
         raise ValueError(f"Refusing to export tampered evidence chain for incident {incident_id}")
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    zip_path = output_dir / f"arbitration_{incident_id}.zip"
+    safe_inc = re.sub(r"[^A-Za-z0-9._-]+", "_", incident_id).strip("_") or "incident"
+    zip_path = output_dir / f"arbitration_{safe_inc}.zip"
     contract_digest = contract_sha256_override or compute_contract_sha256(contract)
 
     files_map: dict[str, bytes] = {}

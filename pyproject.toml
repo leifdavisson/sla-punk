@@ -37,6 +37,10 @@ sla-punk = "sla_punk.cli:main"
 pythonpath = ["src"]
 testpaths = ["tests"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"templates" = "sla_punk/_bundled/templates"
+"config" = "sla_punk/_bundled/config"
+
 [tool.ruff]
 line-length = 110
 target-version = "py314"

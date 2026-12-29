@@ -648,12 +648,27 @@ def _deep_merge_dicts(base: dict[str, Any], override: dict[str, Any]) -> dict[st
     return merged
 
 
+def resolve_bundled_path(rel_path: str) -> Path:
+    """Resolve `templates` or `config/...` from CWD first, then bundled wheel data, then repo root."""
+    cwd_candidate = Path(rel_path)
+    if cwd_candidate.exists():
+        return cwd_candidate
+    pkg_dir = Path(__file__).resolve().parent
+    wheel_candidate = pkg_dir / "_bundled" / rel_path
+    if wheel_candidate.exists():
+        return wheel_candidate
+    repo_candidate = pkg_dir.parents[1] / rel_path
+    if repo_candidate.exists():
+        return repo_candidate
+    return cwd_candidate
+
+
 def resolve_system_config(
     default_path: Path | None = None,
     local_override_path: Path | None = None,
 ) -> SystemConfig:
     """Resolve `SystemConfig` by merging `config/sla-punk.default.yaml` with `config/sla-punk.local.yaml`."""
-    def_file = default_path or Path("config/sla-punk.default.yaml")
+    def_file = default_path or resolve_bundled_path("config/sla-punk.default.yaml")
     loc_file = local_override_path or Path("config/sla-punk.local.yaml")
 
     combined: dict[str, Any] = {}

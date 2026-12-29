@@ -17,7 +17,7 @@ COPY templates/ ./templates/
 COPY man/ ./man/
 COPY scripts/ ./scripts/
 
-RUN pip install --no-cache-dir . \
+RUN pip install --no-cache-dir ".[postgres]" \
     && install -Dm644 man/sla-punk.1 /usr/local/share/man/man1/sla-punk.1 \
     && useradd --create-home --shell /bin/bash slapunk \
     && chown -R slapunk:slapunk /app

@@ -32,6 +32,11 @@ and all releases are distributed under the [GNU Affero General Public License v3
 - **Verified Legal Precedent Dossier & Litigation Hold Register:**
   - Added `docs/legal-evidence-and-litigation-log.md` and enforced `--enforce-auth` (`SLA_PUNK_ENFORCE_AUTH=1`) by default in `Dockerfile` and `docker-compose.yml` (`BKL-16`, *In re Vee Vinhnee* compliance).
 
+### Fixed
+- Bundled `templates/` and `config/` inside built Python wheels (`pyproject.toml` Hatchling `force-include`) and added `resolve_bundled_path()` so `sla-punk daemon start` and `setup-sso` resolve all 29 provider presets and BYO-LLM prompts when launched from any working directory.
+- Updated Dashboard, Incident Detail, and Monthly CBO Report HTML views to display non-USD (`CNY`, `EUR`, `GBP`) credits and subtotals distinctly without polluting USD exposure totals.
+- Updated `Dockerfile` to install `".[postgres]"` (`psycopg`) matching `docker-compose.yml`, updated `.github/workflows/release.yml` to install the headless [Playwright](https://playwright.dev/python/) Chromium binary before E2E verification, enabled SQLite `WAL` mode + `15s` busy timeout, and added friendly CLI error handling + malformed JSON/date `400` guards.
+
 ### Planned
 - See [BACKLOG.md](./BACKLOG.md) for remaining `v0.3.0` and `v1.0.0` UX/ITSM items (`BKL-03`, `BKL-04`, `BKL-05`, `BKL-09`, `BKL-10`).
 

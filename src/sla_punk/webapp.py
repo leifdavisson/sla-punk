@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hmac
+import json
 import os
 import secrets
 import tempfile
@@ -63,6 +64,7 @@ from sla_punk.schema import (
     ClockStartsOn,
     ContractImportError,
     MonitoredServiceContract,
+    resolve_bundled_path,
     resolve_system_config,
     validate_contract_yaml,
     validate_contracts_yaml_str,
@@ -289,7 +291,7 @@ _DASHBOARD_TMPL = """
             <td><span class="badge" style="background:#dbeafe;color:#1e40af;">{{ row.status }}</span></td>
             <td>{{ row.carrier_ticket_number or "—" }}</td>
             <td>{{ row.credit_display }}</td>
-            <td>{% if row.approved_credit_amount is not none %}${{ "%.2f"|format(row.approved_credit_amount) }}{% else %}—{% endif %}</td>
+            <td>{{ row.approved_display }}</td>
             <td><a href="/incidents/{{ row.incident_id }}/arbitration.zip" style="color:#1d4ed8;">Arbitration ZIP</a></td>
           </tr>
         {% endfor %}
@@ -757,7 +759,7 @@ def create_app(
 ) -> FastAPI:
     sys_cfg = resolve_system_config(default_path=system_config_path)
     resolved_db = db_path or Path(os.environ.get("SLA_PUNK_DB_PATH", "data/slapunk.sqlite3"))
-    resolved_templates = templates_root or Path("templates")
+    resolved_templates = templates_root or resolve_bundled_path("templates")
     resolved_out_dir = contracts_out_dir or Path("data/contracts")
     resolved_key = master_key or os.environ.get(sys_cfg.security.master_key_env) or generate_master_key()
     resolved_bg_user = break_glass_username or os.environ.get(
@@ -954,6 +956,7 @@ def create_app(
         est_days = 0.0
         credit_display = "N/A"
         urgent = False
+        curr = contract.billing.currency.upper() if contract is not None else "USD"
 
         if contract is not None:
             est = estimate_service_credit(
@@ -966,11 +969,13 @@ def create_app(
                 if est.credit_unit == "service_days":
                     est_days = est.credit_amount
                     credit_display = f"{est.credit_amount:g} service days"
-                else:
+                elif curr == "USD":
                     est_usd = est.credit_amount
                     credit_display = f"${est.credit_amount:,.2f}"
+                else:
+                    credit_display = f"{est.credit_amount:,.2f} {curr}"
             else:
-                credit_display = "Best-Effort / $0.00"
+                credit_display = "Best-Effort / $0.00" if curr == "USD" else f"Best-Effort / 0.00 {curr}"
 
             urgent = (
                 contract.credit_rules.clock_starts_on == ClockStartsOn.TICKET_OPEN
@@ -978,13 +983,26 @@ def create_app(
                 and not inc_row.get("carrier_ticket_number")
             )
 
+        raw_app = inc_row.get("approved_credit_amount")
+        if raw_app is None:
+            approved_display = "—"
+            approved_usd = 0.0
+        elif curr == "USD":
+            approved_usd = float(raw_app)
+            approved_display = f"${approved_usd:,.2f}"
+        else:
+            approved_usd = 0.0
+            approved_display = f"{float(raw_app):,.2f} {curr}"
+
         return {
             **inc_row,
             "service_name": contract.name if contract else inc_row["service_identifier"],
             "downtime_minutes": downtime_min,
             "est_usd": est_usd,
             "est_days": est_days,
+            "approved_usd": approved_usd,
             "credit_display": credit_display,
+            "approved_display": approved_display,
             "urgent_ticket_open": urgent,
         }
 
@@ -1060,11 +1078,7 @@ def create_app(
         urgent_banners = [r for r in incident_rows if r["urgent_ticket_open"]]
         total_est_usd = sum(r["est_usd"] for r in incident_rows)
         total_days = sum(r["est_days"] for r in incident_rows)
-        total_approved = sum(
-            float(r["approved_credit_amount"])
-            for r in incident_rows
-            if r.get("approved_credit_amount") is not None
-        )
+        total_approved = sum(float(r["approved_usd"]) for r in incident_rows)
 
         return _render_page(
             jinja_env,
@@ -1510,9 +1524,12 @@ def create_app(
       </div>
 
       <p style="margin-bottom:1rem;font-size:0.95rem;">
-        <strong>Total Estimated Credit ($):</strong> ${{ "%.2f"|format(report.total_estimated_usd) }} |
+        <strong>Total Estimated Credit (USD):</strong> ${{ "%.2f"|format(report.total_estimated_usd) }} |
         <strong>Estimated Service Days:</strong> {{ report.total_estimated_service_days }} |
-        <strong>Total Approved ($):</strong> ${{ "%.2f"|format(report.total_approved_usd) }}
+        <strong>Total Approved (USD):</strong> ${{ "%.2f"|format(report.total_approved_usd) }}
+        {% for curr_code, bucket in report.totals_by_currency.items() if curr_code != "USD" %}
+          | <strong>{{ curr_code }} Subtotals:</strong> Est. {{ "{:,.2f}".format(bucket.estimated) }} {{ curr_code }} / Approved {{ "{:,.2f}".format(bucket.approved) }} {{ curr_code }}
+        {% endfor %}
       </p>
 
       <table>
@@ -1525,7 +1542,7 @@ def create_app(
             <th>Claimable (min)</th>
             <th>Excluded (min)</th>
             <th>Est. Credit</th>
-            <th>Approved ($)</th>
+            <th>Approved</th>
           </tr>
         </thead>
         <tbody>
@@ -1540,11 +1557,19 @@ def create_app(
               <td>
                 {% if r.estimated_service_days > 0 %}
                   {{ r.estimated_service_days }} days
-                {% else %}
+                {% elif r.currency == "USD" %}
                   ${{ "%.2f"|format(r.estimated_credit_usd) }}
+                {% else %}
+                  {{ "{:,.2f}".format(r.estimated_credit_currency) }} {{ r.currency }}
                 {% endif %}
               </td>
-              <td>${{ "%.2f"|format(r.approved_credit_usd) }}</td>
+              <td>
+                {% if r.currency == "USD" %}
+                  ${{ "%.2f"|format(r.approved_credit_usd) }}
+                {% else %}
+                  {{ "{:,.2f}".format(r.approved_credit_currency) }} {{ r.currency }}
+                {% endif %}
+              </td>
             </tr>
           {% endfor %}
         </tbody>
@@ -1715,15 +1740,18 @@ def create_app(
         reason: str = Form(""),
     ) -> RedirectResponse:
         user = _require_roles(request, {UserRole.NETENG})
-        s_dt = datetime.fromisoformat(start_utc.strip()).astimezone(UTC)
-        e_dt = datetime.fromisoformat(end_utc.strip()).astimezone(UTC)
-        db.add_maintenance_window(
-            service_identifier=service_identifier.strip() or "*",
-            start_utc=s_dt,
-            end_utc=e_dt,
-            reason=reason.strip(),
-            created_by=user.email,
-        )
+        try:
+            s_dt = datetime.fromisoformat(start_utc.strip()).astimezone(UTC)
+            e_dt = datetime.fromisoformat(end_utc.strip()).astimezone(UTC)
+            db.add_maintenance_window(
+                service_identifier=service_identifier.strip() or "*",
+                start_utc=s_dt,
+                end_utc=e_dt,
+                reason=reason.strip(),
+                created_by=user.email,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         return RedirectResponse(url="/admin/maintenance", status_code=303)
 
     @app.post("/admin/maintenance/import-ics")
@@ -1864,7 +1892,13 @@ def create_app(
 
     @app.post("/api/v1/vantage/report")
     async def ingest_vantage_spoke_report(request: Request) -> JSONResponse:
-        payload = await request.json()
+        raw_body = await request.body()
+        if len(raw_body) > 131_072:
+            raise HTTPException(status_code=413, detail="Vantage report payload exceeds 128 KiB limit.")
+        try:
+            payload = json.loads(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=400, detail="Malformed JSON body.") from exc
         if not isinstance(payload, dict):
             raise HTTPException(status_code=422, detail="Vantage report body must be a JSON object.")
         sig = request.headers.get("X-SLA-Punk-Signature", "")

@@ -33,6 +33,7 @@ from sla_punk.scheduler import compute_staggered_offsets, parse_ics_maintenance_
 from sla_punk.schema import (
     ContractImportError,
     MonitoredServiceContract,
+    resolve_bundled_path,
     resolve_system_config,
     validate_contracts_yaml_str,
 )
@@ -171,7 +172,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sso.add_argument("--client-secret", required=True)
     p_sso.add_argument("--mrc", type=float, default=None)
     p_sso.add_argument("--no-auto-sla", action="store_true")
-    p_sso.add_argument("--templates-root", type=Path, default=Path("templates"))
+    p_sso.add_argument("--templates-root", type=Path, default=None)
     p_sso.add_argument("--out-dir", type=Path, default=Path("data/contracts"))
     p_sso.add_argument("--db", type=Path, default=Path("data/slapunk.sqlite3"))
 
@@ -267,7 +268,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_dstart.add_argument("--host", default="0.0.0.0")
     p_dstart.add_argument("--port", type=int, default=8080)
     p_dstart.add_argument("--db", type=Path, default=Path("data/slapunk.sqlite3"))
-    p_dstart.add_argument("--templates-root", type=Path, default=Path("templates"))
+    p_dstart.add_argument("--templates-root", type=Path, default=None)
     p_dstart.add_argument("--config", type=Path, default=None, help="Path to system config YAML.")
     p_dstart.add_argument("--reload", action="store_true", help="Auto-reload Web UI on code changes.")
     p_dstart.add_argument(
@@ -286,6 +287,14 @@ def build_parser() -> argparse.ArgumentParser:
 def run_cli(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
+    try:
+        return _dispatch_cli(args)
+    except (ContractImportError, OSError) as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 1
+
+
+def _dispatch_cli(args: argparse.Namespace) -> int:
 
     if args.command == "init-key":
         print(generate_master_key())
@@ -346,7 +355,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
                 auto_enable_sso_sla_monitor=not args.no_auto_sla,
                 monthly_identity_spend_usd=args.mrc,
             ),
-            templates_root=args.templates_root,
+            templates_root=args.templates_root or resolve_bundled_path("templates"),
             output_contracts_dir=args.out_dir,
             storage=db,
             master_key=key,
@@ -536,7 +545,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
 
             app = create_app(
                 db_path=args.db,
-                templates_root=args.templates_root,
+                templates_root=args.templates_root or resolve_bundled_path("templates"),
                 enforce_auth=args.enforce_auth,
                 enable_background_monitor=enable_mon,
                 system_config_path=args.config,
