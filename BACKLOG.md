@@ -90,3 +90,59 @@ This backlog tracks all planned features beyond `v0.2.0`, grouped by target mile
 - **Modules:** `.github/workflows/ci.yml`, `tests/integration/`
 - **Acceptance Criteria:**
   - [ ] Add a `services: postgres: postgres:19-alpine` job in `.github/workflows/ci.yml` running the full storage, append-only PL/pgSQL trigger, and Playwright E2E suite against a live PostgreSQL 19 service container alongside SQLite.
+
+---
+
+## Courtroom Cross-Examination & Forensic Hardening Backlog (`62% -> 90%+`)
+
+Derived from our verified case-law and adversarial cross-examination audit in [docs/legal-evidence-and-litigation-log.md](./docs/legal-evidence-and-litigation-log.md):
+
+### BKL-11: Chronic Outage / Penalty-Free Early Termination Fee (ETF) Exit Tracker
+- **Personas:** Business Office (CBO), Legal Counsel
+- **Modules:** `src/sla_punk/schema.py`, `src/sla_punk/incidents.py`, `src/sla_punk/reporting.py`, `src/sla_punk/webapp.py`
+- **Context:** While `"sole and exclusive remedy"` clauses cap individual outage payouts to monthly credits, many enterprise fiber MSAs grant a **Chronic Outage Right of Termination** (e.g., `3+` qualifying outages within a rolling 30-day window or a single `>12h` outage) allowing penalty-free exit from multi-year contracts ($25k–$100k+ ETF savings).
+- **Acceptance Criteria:**
+  - [ ] Add `credit_rules.chronic_outage_rule` (`rolling_window_days`, `max_qualifying_incidents`, `single_outage_hours_trigger`) to `MonitoredServiceContract`.
+  - [ ] Alert CBO/Legal and badge the service `CHRONIC BREACH — ETF-FREE EXIT ELIGIBLE` with a consolidated multi-incident SHA-256 arbitration dossier ZIP when crossed.
+
+### BKL-12: Automated FRE Rule 902(13) & 902(14) (`28 U.S.C. § 1746`) Custodian Certificate in ZIP Exports
+- **Personas:** Legal Counsel, Director of IT / NetEng
+- **Modules:** `src/sla_punk/evidence.py`, `src/sla_punk/cli.py`
+- **Context:** Pre-populate a ready-to-sign [FRE 902(13)/(14)](https://www.law.cornell.edu/rules/fre/rule_902) & [28 U.S.C. § 1746](https://www.law.cornell.edu/uscode/text/28/1746) declaration (`FRE_902_13_14_CERTIFICATION.txt`) inside every `arbitration_<INC>.zip` with pre-computed archive/chain/contract SHA-256 digests, `sla-punk` version, vantage hostname, and NTP sync metadata.
+- **Acceptance Criteria:**
+  - [ ] Include `FRE_902_13_14_CERTIFICATION.txt` in `export_arbitration_zip()` and cover it in `sha256sums.txt`.
+
+### BKL-13: ECMP-Aware `trippy` / Paris Traceroute, TWAMP/STAMP (`twping`) & Microsoft `ethr` Plugins
+- **Personas:** Network Engineering
+- **Modules:** `src/sla_punk/probes.py`
+- **Context:** Defeat carrier Tier-3 NOC cross-examination attacks claiming ICMP `ping` spikes were router Control-Plane Policing (CoPP) artifacts or classic `mtr` hop loss was ECMP path-spraying.
+- **Acceptance Criteria:**
+  - [ ] Add optional probe plugins for [Trippy](https://trippy.rs/) / [Dublin Traceroute](https://dublin-traceroute.net/) (5-tuple flow-locked ECMP path tracing), [RFC 5357 TWAMP](https://datatracker.ietf.org/doc/html/rfc5357) / [perfSONAR `twping`](https://www.perfsonar.net/) (UDP data-plane one-way delay/jitter/loss with DSCP markings), and [Microsoft `ethr`](https://github.com/microsoft/ethr) (for Azure ExpressRoute/VM validation).
+
+### BKL-14: Passive OpenTelemetry & Reverse-Proxy `5xx` Error-Rate Log Importer
+- **Personas:** SRE, Network Engineering, Business Office (CBO)
+- **Modules:** `src/sla_punk/probes.py`, `src/sla_punk/monitor.py`, `src/sla_punk/webapp.py`
+- **Context:** Cloud/CDN/API contracts define SLA compliance via `(5xx Server Errors / Total Valid Customer Requests)` per 1-minute or 5-minute interval. Synthetic probes (`N=1` per 5 min) can miss partial brownouts or face sample-size challenges on cross-examination.
+- **Acceptance Criteria:**
+  - [ ] Ingest [OpenTelemetry](https://opentelemetry.io/) HTTP span metrics or Envoy/NGINX JSON access-log buckets (preserving vendor `cf-ray` / `x-request-id` sample IDs) to prove exact contractual 1-minute/5-minute production error rates.
+
+### BKL-15: Container-Native Linux Kernel `adjtimex()` (`ntp_adjtime`) Clock Reader
+- **Personas:** Network Engineering, Legal / Forensics
+- **Modules:** `src/sla_punk/evidence.py`, `Dockerfile`
+- **Context:** Inside slim Docker containers where host `chronyc`/`timedatectl` binaries are absent, `read_local_ntp_status()` currently falls back to `unsynced:unverified_system_clock` even when the shared Linux host kernel clock is NTP-disciplined.
+- **Acceptance Criteria:**
+  - [ ] Query Linux `libc.ntp_adjtime` (`adjtimex`) via stdlib `ctypes` as a zero-binary container fallback to read kernel PLL `TIME_OK` status, `offset`, and `maxerror`/`esterror` directly from inside Docker.
+
+### BKL-16: Production `--enforce-auth` Default in Container Entrypoint (*In re Vee Vinhnee* Compliance)
+- **Personas:** Security / Compliance
+- **Modules:** `Dockerfile`, `docker-compose.yml`, `src/sla_punk/cli.py`
+- **Context:** Satisfy *In re Vee Vinhnee*, 336 B.R. 437 (B.A.P. 9th Cir. 2005) system access-control foundation by ensuring production container launches enforce named OIDC or Break-Glass user attribution by default rather than `local-dev@localhost`.
+- **Acceptance Criteria:**
+  - [ ] Default `Dockerfile` `CMD` and `docker-compose.yml` to `SLA_PUNK_ENFORCE_AUTH=1` (`--enforce-auth`), requiring explicit `--allow-unauthenticated-dev` only for local sandbox testing.
+
+### BKL-17: Off-Host WORM / S3 Object Lock Streaming & Contemporaneous Hash Witnessing
+- **Personas:** Legal / Compliance, Business Office (CBO)
+- **Modules:** `src/sla_punk/evidence.py`, `src/sla_punk/exporters.py`
+- **Context:** Close the "Root Admin Genesis Replay" cross-examination attack (alongside `BKL-07` RFC 3161 TSA) even when email relays are disabled.
+- **Acceptance Criteria:**
+  - [ ] Stream each newly frozen `ArbitrationEvidenceBundle` (`chain_sha256` + payload) in real time to an off-host WORM S3 Object Lock bucket (Compliance mode) or remote append-only syslog/webhook witness so local root access cannot retroactively rewrite historical chains.

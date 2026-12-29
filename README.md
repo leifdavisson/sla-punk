@@ -31,7 +31,8 @@
 - `config/sla-punk.default.yaml` — Default daemon, break-glass auth, OIDC group-to-RBAC mapping, staggered scheduler, flapping engine, NTP drift warning, and retention configuration.
 - `man/sla-punk.1` — Unix `man(1)` manual page (`man -l man/sla-punk.1`), validated with [Groff](https://www.gnu.org/software/groff/).
 - `docs/yaml-wiring-and-reference.md` — End-to-end `Test -> Contract -> Dashboard` Mermaid architecture and complete field-by-field YAML reference.
-- `docs/release-checklist.md`, `CHANGELOG.md` & `BACKLOG.md` — Pre-release legal/OPSEC/CI verification checklist, [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) history (`v0.2.0`), prioritized `v0.3.0`–`v1.0.0` engineering backlog, and [GitHub Actions](https://docs.github.com/en/actions) notes (`.github/workflows/ci.yml`, `pages.yml` & `release.yml`).
+- `docs/legal-evidence-and-litigation-log.md` — Verified U.S. federal/state case-law dossier (*In re Vee Vinhnee*, *Lorraine v. Markel*, *U.S. v. Washington*, *Lizarraga-Tirado*, *Sommer v. Federal Signal*, FRE 902(13)/(14)), adversarial cross-examination vulnerability audit (`62%` baseline -> `90%+` hardening path), active Litigation Hold Register, 11-step foundation checklist, and draft `28 U.S.C. § 1746` custodian certification.
+- `docs/release-checklist.md`, `CHANGELOG.md` & `BACKLOG.md` — Pre-release legal/OPSEC/CI verification checklist, [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) history (`v0.2.0`), prioritized `v0.3.0`–`v1.0.0` + forensic hardening backlog (`BKL-01`..`BKL-17`), and [GitHub Actions](https://docs.github.com/en/actions) notes (`.github/workflows/ci.yml`, `pages.yml` & `release.yml`).
 - `tests/` — 150+ [pytest](https://docs.pytest.org/) unit, integration, security, E2E, legal chain-of-custody, and verbatim contract traceability tests (`tests/contract_plans/TRACEABILITY.md`).
 
 ---
