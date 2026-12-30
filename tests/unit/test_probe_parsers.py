@@ -14,6 +14,7 @@ from sla_punk.probes import (
     IcmpPingProbe,
     MtrPathProbe,
     TcpConnectProbe,
+    build_iperf3_command,
     build_ping_command,
     get_probe_plugin,
     parse_mtr_json_output,
@@ -148,3 +149,10 @@ def test_probe_plugin_registry_resolves_builtin_runners() -> None:
     assert isinstance(get_probe_plugin("tcp"), TcpConnectProbe)
     assert isinstance(get_probe_plugin("mtr"), MtrPathProbe)
     assert isinstance(get_probe_plugin("http_endpoint"), HttpApiEndpointProbe)
+
+
+def test_build_iperf3_command_supports_explicit_port_option() -> None:
+    cmd = build_iperf3_command("198.51.100.10", port=5202, duration_sec=2, max_bitrate_mbps=0)
+    assert "-p" in cmd
+    assert cmd[cmd.index("-p") + 1] == "5202"
+    assert "-b" not in cmd

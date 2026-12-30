@@ -371,20 +371,22 @@ def build_iperf3_command(
     duration_sec: int = 5,
     max_bitrate_mbps: int = 50,
     udp: bool = False,
+    port: int | None = None,
 ) -> list[str]:
     """Build safe, bandwidth-capped `iperf3 -J` client invocation."""
     cleaned = _validate_target_token(target)
-    port: int | None = None
+    resolved_port: int | None = int(port) if port is not None else None
     if ":" in cleaned and not cleaned.startswith("["):
         host_part, _, port_part = cleaned.rpartition(":")
         host = _validate_target_token(host_part)
-        port = int(port_part)
+        if resolved_port is None:
+            resolved_port = int(port_part)
     else:
         host = cleaned
 
     cmd = ["iperf3", "-J", "-c", host, "-t", str(max(1, int(duration_sec)))]
-    if port is not None:
-        cmd.extend(["-p", str(port)])
+    if resolved_port is not None:
+        cmd.extend(["-p", str(resolved_port)])
     if max_bitrate_mbps > 0:
         cmd.extend(["-b", f"{int(max_bitrate_mbps)}M"])
     if udp:
@@ -450,12 +452,14 @@ class Iperf3BandwidthProbe:
         duration_sec = int(options.get("duration_sec", 5))
         max_bitrate_mbps = int(options.get("max_bitrate_mbps", 50))
         udp = bool(options.get("udp", False))
+        port = int(options["port"]) if options.get("port") is not None else None
         cmd = build_iperf3_command(
             target=target,
             source_binding=source_binding,
             duration_sec=duration_sec,
             max_bitrate_mbps=max_bitrate_mbps,
             udp=udp,
+            port=port,
         )
         cmd_str = shlex.join(cmd)
         lock_ctx = self._lock_registry.acquire(source_binding) if self._lock_registry else nullcontext()
