@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from enum import StrEnum
 from typing import Any
 
@@ -21,6 +22,11 @@ class WebhookTargetType(StrEnum):
     LIBRENMS = "librenms"
     UPTIME_KUMA = "uptime_kuma"
     EVIDENCE_WITNESS = "evidence_witness"
+    JIRA_SERVICE_MANAGEMENT = "jira_service_management"
+    SERVICENOW = "servicenow"
+    ZENDESK = "zendesk"
+    HALOPSA = "halopsa"
+    FRESHSERVICE = "freshservice"
 
 
 def _escape_prom_label(value: str) -> str:
@@ -151,6 +157,61 @@ def build_webhook_payload(
             },
         }
 
+    noc_draft = (
+        f"Incident ID: {incident.incident_id}\n"
+        f"Provider: {contract.provider} | Service ID: {contract.service_identifier} | "
+        f"Account: {contract.account_number or 'N/A'}\n"
+        f"Outage Start (UTC): {incident.started_at_utc.isoformat()} | "
+        f"Duration: {incident.downtime_minutes:.1f} min | Est. Credit: {estimated_credit_str}\n"
+        f"Target: {contract.probe_config.target or 'N/A'} | NOC Phone: {contract.external_contacts.noc_phone or 'N/A'}"
+    )
+
+    if target_type == WebhookTargetType.JIRA_SERVICE_MANAGEMENT:
+        return {
+            "fields": {
+                "summary": f"[{incident.incident_id}] {summary}",
+                "description": noc_draft,
+                "labels": ["sla-punk", contract.service_category.value, incident.incident_id],
+            }
+        }
+
+    if target_type == WebhookTargetType.SERVICENOW:
+        return {
+            "short_description": f"[{incident.incident_id}] {summary}",
+            "description": noc_draft,
+            "correlation_id": incident.incident_id,
+            "urgency": "3" if is_resolved else "1",
+            "impact": "1",
+        }
+
+    if target_type == WebhookTargetType.ZENDESK:
+        return {
+            "ticket": {
+                "subject": f"[{incident.incident_id}] {summary}",
+                "external_id": incident.incident_id,
+                "priority": "normal" if is_resolved else "urgent",
+                "comment": {"body": noc_draft},
+            }
+        }
+
+    if target_type == WebhookTargetType.HALOPSA:
+        return [
+            {
+                "summary": f"[{incident.incident_id}] {summary}",
+                "details": noc_draft,
+                "slapunk_incident_id": incident.incident_id,
+            }
+        ]  # type: ignore[return-value]
+
+    if target_type == WebhookTargetType.FRESHSERVICE:
+        return {
+            "subject": f"[{incident.incident_id}] {summary}",
+            "description": noc_draft,
+            "priority": 1 if is_resolved else 4,
+            "status": 4 if is_resolved else 2,
+            "custom_fields": {"slapunk_incident_id": incident.incident_id},
+        }
+
     return {
         "source": "sla-punk",
         "event": "sla_recovered" if is_resolved else "sla_breach",
@@ -187,6 +248,55 @@ def build_evidence_witness_receipt(
         "contract_sha256": bundle.contract_sha256,
         "signature_ed25519": bundle.signature_ed25519,
         "public_key_ed25519": bundle.public_key_ed25519,
+    }
+
+
+_INC_ID_RE = re.compile(r"\b(INC-[A-Z0-9-]+)\b")
+
+
+def extract_itsm_inbound_sync_fields(payload: dict[str, Any]) -> dict[str, str | None]:
+    """Normalize inbound ServiceNow, Jira, Zendesk, HaloPSA, or Freshservice webhook fields (`BKL-03`)."""
+    snow = payload.get("result") or payload.get("record") or {}
+    jira_issue = payload.get("issue") or {}
+    jira_fields = jira_issue.get("fields") if isinstance(jira_issue, dict) else {}
+    zd_ticket = payload.get("ticket") if isinstance(payload.get("ticket"), dict) else {}
+
+    inc_id = (
+        payload.get("incident_id")
+        or (snow.get("correlation_id") if isinstance(snow, dict) else None)
+        or (zd_ticket.get("external_id") if isinstance(zd_ticket, dict) else None)
+    )
+    if not inc_id:
+        haystack = " ".join(
+            str(x)
+            for x in (
+                payload.get("summary", ""),
+                snow.get("short_description", "") if isinstance(snow, dict) else "",
+                jira_fields.get("summary", "") if isinstance(jira_fields, dict) else "",
+                zd_ticket.get("subject", "") if isinstance(zd_ticket, dict) else "",
+            )
+        )
+        m = _INC_ID_RE.search(haystack)
+        if m:
+            inc_id = m.group(1)
+
+    carrier_tkt = (
+        payload.get("carrier_ticket_number")
+        or (snow.get("u_carrier_ticket") if isinstance(snow, dict) else None)
+        or (snow.get("vendor_ticket") if isinstance(snow, dict) else None)
+        or (jira_fields.get("customfield_carrier_ticket") if isinstance(jira_fields, dict) else None)
+        or (zd_ticket.get("carrier_ticket_number") if isinstance(zd_ticket, dict) else None)
+    )
+    rfo = (
+        payload.get("rfo_summary")
+        or (snow.get("close_notes") if isinstance(snow, dict) else None)
+        or (jira_fields.get("resolution_notes") if isinstance(jira_fields, dict) else None)
+        or (zd_ticket.get("rfo_summary") if isinstance(zd_ticket, dict) else None)
+    )
+    return {
+        "incident_id": str(inc_id).strip() if inc_id else None,
+        "carrier_ticket_number": str(carrier_tkt).strip() if carrier_tkt else None,
+        "rfo_summary": str(rfo).strip() if rfo else None,
     }
 
 

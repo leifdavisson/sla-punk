@@ -1165,6 +1165,129 @@ class EthrNetworkProbe:
         return parsed
 
 
+class OidcDeepHealthProbe:
+    """Multi-step OIDC health probe (`/.well-known/openid-configuration` -> `jwks_uri` + `token_endpoint`, `BKL-04`)."""
+
+    name = "oidc_deep_health"
+
+    def __init__(self, transport: httpx.AsyncBaseTransport | None = None) -> None:
+        self._transport = transport
+
+    async def execute(self, target: str, source_binding: str | None = None, **options: Any) -> ProbeResult:
+        url = target if "://" in target else f"https://{target}"
+        header_names = [
+            h.lower()
+            for h in options.get(
+                "capture_response_headers",
+                ["x-ms-request-id", "x-okta-request-id", "x-request-id", "alt-svc"],
+            )
+        ]
+        cmd_str = f"OIDC_DEEP(discovery+jwks+token) {url}"
+        ts = datetime.now(UTC)
+        start = time.perf_counter()
+        captured: dict[str, str] = {}
+
+        try:
+            async with httpx.AsyncClient(
+                transport=self._transport,
+                timeout=10.0,
+                follow_redirects=True,
+            ) as client:
+                disc_resp = await client.get(url)
+                for hk in header_names:
+                    if disc_resp.headers.get(hk):
+                        captured[hk] = disc_resp.headers[hk]
+                if disc_resp.status_code != 200:
+                    return ProbeResult(
+                        probe_type=self.name,
+                        timestamp_utc=ts,
+                        succeeded=False,
+                        packet_loss_pct=100.0,
+                        http_status_code=disc_resp.status_code,
+                        captured_headers=captured,
+                        executed_command=cmd_str,
+                        raw_output=f"OIDC discovery {url} failed with HTTP {disc_resp.status_code}",
+                    )
+                disc_json = disc_resp.json()
+                jwks_uri = str(disc_json.get("jwks_uri") or "")
+                token_ep = str(disc_json.get("token_endpoint") or "")
+                if not jwks_uri.startswith(("https://", "http://")) or not token_ep.startswith(("https://", "http://")):
+                    return ProbeResult(
+                        probe_type=self.name,
+                        timestamp_utc=ts,
+                        succeeded=False,
+                        packet_loss_pct=100.0,
+                        http_status_code=200,
+                        captured_headers=captured,
+                        executed_command=cmd_str,
+                        raw_output=f"OIDC discovery missing jwks_uri ({jwks_uri!r}) or token_endpoint ({token_ep!r})",
+                    )
+
+                jwks_resp = await client.get(jwks_uri)
+                if jwks_resp.status_code != 200:
+                    return ProbeResult(
+                        probe_type=self.name,
+                        timestamp_utc=ts,
+                        succeeded=False,
+                        packet_loss_pct=100.0,
+                        http_status_code=jwks_resp.status_code,
+                        captured_headers=captured,
+                        executed_command=cmd_str,
+                        raw_output=f"OIDC jwks_uri {jwks_uri} failed with HTTP {jwks_resp.status_code}",
+                    )
+                keys = jwks_resp.json().get("keys")
+                if not isinstance(keys, list) or len(keys) == 0:
+                    return ProbeResult(
+                        probe_type=self.name,
+                        timestamp_utc=ts,
+                        succeeded=False,
+                        packet_loss_pct=100.0,
+                        http_status_code=200,
+                        captured_headers=captured,
+                        executed_command=cmd_str,
+                        raw_output=f"OIDC jwks_uri {jwks_uri} returned empty signing key set",
+                    )
+
+                tok_resp = await client.post(
+                    token_ep,
+                    data={
+                        "grant_type": "authorization_code",
+                        "client_id": "slapunk-synthetic-health",
+                        "code": "syntheticprobe",
+                    },
+                )
+                for hk in header_names:
+                    if tok_resp.headers.get(hk):
+                        captured[hk] = tok_resp.headers[hk]
+                elapsed_ms = (time.perf_counter() - start) * 1000.0
+                # Unauthenticated synthetic probe expects 400/401/403 (or 200); HTTP 5xx indicates IdP token outage!
+                tok_ok = tok_resp.status_code in (200, 400, 401, 403)
+                return ProbeResult(
+                    probe_type=self.name,
+                    timestamp_utc=ts,
+                    succeeded=tok_ok,
+                    latency_ms=round(elapsed_ms, 3),
+                    packet_loss_pct=0.0 if tok_ok else 100.0,
+                    http_status_code=tok_resp.status_code,
+                    captured_headers=captured,
+                    executed_command=cmd_str,
+                    raw_output=(
+                        f"OIDC deep check {url}: discovery=200, jwks=200 ({len(keys)} keys), "
+                        f"token_endpoint={tok_resp.status_code} ({elapsed_ms:.1f} ms) headers={captured}"
+                    ),
+                )
+        except (httpx.HTTPError, ValueError) as exc:
+            return ProbeResult(
+                probe_type=self.name,
+                timestamp_utc=ts,
+                succeeded=False,
+                packet_loss_pct=100.0,
+                captured_headers=captured,
+                executed_command=cmd_str,
+                raw_output=f"OIDC deep check {url} failed: {exc}",
+            )
+
+
 def get_probe_plugin(name: str, plugins_dir: Path | None = None) -> ProbePlugin:
     """Resolve a built-in or third-party `plugins/` probe runner by identifier."""
     registry: dict[str, ProbePlugin] = {
@@ -1174,6 +1297,7 @@ def get_probe_plugin(name: str, plugins_dir: Path | None = None) -> ProbePlugin:
         "ecmp_trace": EcmpFlowTraceProbe(),
         "udp_dataplane": UdpDataPlaneProbe(),
         "http_endpoint": HttpApiEndpointProbe(),
+        "oidc_deep_health": OidcDeepHealthProbe(),
         "iperf3": Iperf3BandwidthProbe(),
         "ethr": EthrNetworkProbe(),
         "dns_check": DnsCheckProbe(),

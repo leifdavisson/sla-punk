@@ -11,6 +11,14 @@ and all releases are distributed under the [GNU Affero General Public License v3
 ## [Unreleased]
 
 ### Added
+- **Service Detail Inline SVG Sparklines, Display Timezones & Executive CBO PDF Packets (`BKL-09`):**
+  - Added `/services/{service_id}` zero-CDN inline `<svg>` latency, packet-loss, jitter, and throughput sparklines (`render_inline_svg_sparkline()`), dual canonical UTC + local `app.display_timezone` rendering (`format_utc_with_display_tz()`), and zero-dependency `%PDF-1.4` Executive CBO Board Packet export (`GET /reports/monthly.pdf`).
+- **Two-Way ITSM / Help Desk Ticket Connectors (`BKL-03`):**
+  - Added native outbound ticket formatters for [Jira Service Management](https://www.atlassian.com/software/jira/service-management), [ServiceNow](https://www.servicenow.com/), [Zendesk](https://www.zendesk.com/), [HaloPSA](https://halopsa.com/), and [Freshservice](https://www.freshworks.com/freshservice/), plus HMAC-authenticated `POST /api/v1/itsm/ticket-sync` (`SLA_PUNK_ITSM_WEBHOOK_KEY`) updating `carrier_ticket_number`, `ticket_opened_at_utc`, and `rfo_summary` to silence `ticket_open` alarms automatically.
+- **Multi-Endpoint Synthetic OIDC Deep Health Probe & Inbound Carrier `.eml` / `.ics` / RFO Ingestion (`BKL-04` & `BKL-05`):**
+  - Added `OidcDeepHealthProbe` (`oidc_deep_health`, dynamically validating [OpenID Connect Discovery 1.0](https://openid.net/specs/openid-connect-discovery-1_0.html) `/.well-known/openid-configuration` -> `jwks_uri` key sets + synthetic `token_endpoint` reachability, auto-provisioned during SSO setup) and `sla-punk ingest-email` (`process_inbound_carrier_mime_message()`) to auto-import [RFC 5545](https://datatracker.ietf.org/doc/html/rfc5545) `.ics` maintenance windows from [RFC 5322](https://datatracker.ietf.org/doc/html/rfc5322) MIME messages and freeze inbound carrier RFO replies/PDF hashes into the SHA-256 chain.
+- **Live [PostgreSQL 19](https://www.postgresql.org/) CI Service Container Job (`BKL-10`):**
+  - Added `postgres19-integration` (`postgres:19-alpine`) in `.github/workflows/ci.yml` (`tests/integration/test_live_postgres_engine.py`) and explicit `PGDATA` volume support in `docker-compose.yml`.
 - **Expanded Spectrum Contract Portfolio (`31` Built-In Provider Templates):**
   - Added [spectrum_enterprise_ethernet_man.yaml](./templates/providers/isp/spectrum_enterprise_ethernet_man.yaml) (**Spectrum Enterprise Ethernet Services — E-Line / EP-LAN MAN**, `99.99%` availability, `<10 ms` Metro latency, `<2 ms` jitter, `<0.01%` frame loss, `4h` MTTR, `udp_dataplane` + `ecmp_trace` + `iperf3`) and [spectrum_business_coax_internet.yaml](./templates/providers/isp/spectrum_business_coax_internet.yaml) (**Spectrum Business / Residential Coax Best-Effort**), alongside full 6-tier sliding-scale & `ticket_open` hardening on [spectrum_enterprise_dfi.yaml](./templates/providers/isp/spectrum_enterprise_dfi.yaml).
 - **[RFC 3161](https://datatracker.ietf.org/doc/html/rfc3161) Trusted Timestamping Authority (TSA) Countersignatures (`BKL-07` Part 2):**
@@ -42,7 +50,7 @@ and all releases are distributed under the [GNU Affero General Public License v3
 - Completed a full 31-contract catalog & live-endpoint audit: eliminated `240`..`241` minute floating-point credit-tier dead zones across all carrier presets and `estimate_service_credit()`, enabled `follow_redirects=True` in `StatusPageFeedProbe`, updated live status feeds & headers for Okta (`OktaTrustRSS`), Anthropic (`status.claude.com/history.atom`), and Stripe (`stripestatus.com/history.atom`), enforced `clock_starts_on: ticket_open` + 30-day claims on AT&T ADI and Spectrum Enterprise DFI/MAN, wired `end_of_following_month` deadlines on Twilio (`SLA Claim` subject) & Cloudflare Enterprise, and wired Fastly's `7.2`-hour `chronic_outage_rule` termination right.
 
 ### Planned
-- See [BACKLOG.md](./BACKLOG.md) for remaining `v0.3.0` and `v1.0.0` UX/ITSM items (`BKL-03`, `BKL-04`, `BKL-05`, `BKL-09`, `BKL-10`).
+- All 17 items in [BACKLOG.md](./BACKLOG.md) (`BKL-01`..`BKL-17`) are now implemented and verified for `v0.3.0`.
 
 ---
 

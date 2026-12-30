@@ -94,6 +94,14 @@ sla\-punk \- contract\-driven circuit, cloud, SSO, website, and API SLA complian
 .RB [ \-\-db
 .IR sqlite_file ]
 .br
+.B sla\-punk ingest\-email
+.B \-\-eml
+.I file_or_dir
+.RB [ \-\-service\-id
+.IR id ]
+.RB [ \-\-db
+.IR sqlite_file ]
+.br
 .B sla\-punk agent probe
 .B \-\-hub
 .I https://hub.example.org
@@ -276,6 +284,14 @@ and
 trace IDs, exiting with status
 .BR 2 .
 .TP
+.B ingest\-email
+Parse RFC 5322 carrier
+.I .eml
+message(s) to auto\-import attached RFC 5545
+.I .ics
+maintenance windows and correlate carrier trouble\-ticket replies or RFO PDF attachments directly into the matching incident's Ed25519\-signed SHA\-256 evidence chain
+.RI ( provenance=inbound_carrier_email_rfo ).
+.TP
 .B agent probe
 Execute routine contract probes from a remote branch, colocation cage, or cloud VPC spoke and push an HMAC\-SHA256 signed telemetry report
 .RI ( X\-SLA\-Punk\-Signature )
@@ -326,6 +342,12 @@ Optional shared HMAC secret used by
 spokes and the central
 .I /api/v1/vantage/report
 endpoint (falls back to
+.BR SLA_PUNK_MASTER_KEY ).
+.TP
+.B SLA_PUNK_ITSM_WEBHOOK_KEY
+Optional shared HMAC secret verifying inbound two\-way ITSM ticket synchronization webhooks at
+.I /api/v1/itsm/ticket\-sync
+(falls back to
 .BR SLA_PUNK_MASTER_KEY ).
 .TP
 .B SLA_PUNK_DB_PATH

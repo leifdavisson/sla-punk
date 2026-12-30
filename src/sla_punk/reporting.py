@@ -5,11 +5,14 @@ from __future__ import annotations
 
 import calendar
 import csv
+import html
 import io
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from sla_punk.evidence import LEGAL_EVIDENTIARY_NOTICE
 from sla_punk.incidents import ClaimStatus, estimate_service_credit
 from sla_punk.schema import BillingPeriodType, CreditUnit, MonitoredServiceContract
 
@@ -247,3 +250,170 @@ def prune_and_rollup_raw_metrics(
     anchor = now_utc or datetime.now(UTC)
     cutoff = anchor - timedelta(days=raw_retention_days)
     return storage.rollup_and_prune_raw_metrics_before(cutoff)
+
+
+def format_utc_with_display_tz(
+    utc_iso: str,
+    display_timezone: str = "America/Los_Angeles",
+) -> str:
+    """Format canonical RFC 3339 UTC timestamp alongside localized `app.display_timezone` (`BKL-09`)."""
+    cleaned = utc_iso.strip()
+    dt = datetime.fromisoformat(cleaned.replace("Z", "+00:00") if cleaned.endswith("Z") else cleaned)
+    dt_utc = dt.astimezone(UTC) if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+    try:
+        tz = ZoneInfo(display_timezone)
+    except ZoneInfoNotFoundError:
+        tz = ZoneInfo("UTC")
+    local_dt = dt_utc.astimezone(tz)
+    return f"{dt_utc.isoformat()} ({local_dt.strftime('%Y-%m-%d %H:%M:%S %Z')})"
+
+
+def render_inline_svg_sparkline(
+    values: list[float],
+    label: str,
+    unit: str = "",
+    stroke: str = "#1e40af",
+    width: int = 240,
+    height: int = 56,
+) -> str:
+    """Render a zero-CDN, air-gap-safe inline `<svg>` polyline trend sparkline (`BKL-09`)."""
+    esc_label = html.escape(label)
+    esc_unit = html.escape(unit)
+    if not values:
+        return (
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
+            f'viewBox="0 0 {width} {height}" role="img" aria-label="{esc_label} sparkline (no data)">'
+            f'<rect width="{width}" height="{height}" rx="6" fill="#f8fafc" stroke="#e2e8f0"/>'
+            f'<text x="10" y="32" font-size="11" fill="#64748b">{esc_label}: awaiting samples</text>'
+            "</svg>"
+        )
+
+    low = min(values)
+    high = max(values)
+    span = (high - low) if high > low else 1.0
+    pad_x = 8.0
+    pad_top = 18.0
+    plot_h = max(12.0, float(height) - pad_top - 8.0)
+    plot_w = max(20.0, float(width) - 2.0 * pad_x)
+
+    pts: list[str] = []
+    if len(values) == 1:
+        y = pad_top + plot_h / 2.0
+        pts = [f"{pad_x:.1f},{y:.1f}", f"{pad_x + plot_w:.1f},{y:.1f}"]
+    else:
+        for idx, val in enumerate(values):
+            x = pad_x + (idx / (len(values) - 1)) * plot_w
+            norm = (val - low) / span
+            y = pad_top + plot_h - (norm * plot_h)
+            pts.append(f"{x:.1f},{y:.1f}")
+
+    latest = values[-1]
+    avg = sum(values) / len(values)
+    suffix = f" {esc_unit}" if esc_unit else ""
+    caption = f"{esc_label}: {latest:.2f}{suffix} (avg {avg:.2f}{suffix})"
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
+        f'viewBox="0 0 {width} {height}" role="img" aria-label="{caption}">'
+        f'<rect width="{width}" height="{height}" rx="6" fill="#f8fafc" stroke="#e2e8f0"/>'
+        f'<text x="8" y="13" font-size="10.5" font-weight="600" fill="#334155">{caption}</text>'
+        f'<polyline fill="none" stroke="{html.escape(stroke)}" stroke-width="2" '
+        f'stroke-linecap="round" stroke-linejoin="round" points="{" ".join(pts)}"/>'
+        "</svg>"
+    )
+
+
+def _pdf_escape(text: str) -> str:
+    ascii_safe = text.encode("latin-1", errors="replace").decode("latin-1")
+    return ascii_safe.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+
+def render_monthly_report_pdf(report: MonthlyCboReport) -> bytes:
+    """Render a zero-dependency, self-contained PDF 1.4 Executive CBO Board Packet (`BKL-09`)."""
+    lines: list[tuple[str, int, str]] = [
+        ("F2", 14, f"SLA PUNK - Monthly SLA Compliance & Credit Exposure ({report.year}-{report.month:02d})"),
+        (
+            "F1",
+            10,
+            (
+                f"Estimated USD: ${report.total_estimated_usd:,.2f} | "
+                f"Approved USD: ${report.total_approved_usd:,.2f} | "
+                f"Est. Days: {report.total_estimated_service_days} | "
+                f"Approved Days: {report.total_approved_service_days}"
+            ),
+        ),
+    ]
+    for curr_code, bucket in sorted(report.totals_by_currency.items()):
+        if curr_code != "USD":
+            lines.append(
+                (
+                    "F1",
+                    9,
+                    (
+                        f"{curr_code} Subtotals: Estimated {bucket['estimated']:,.2f} {curr_code} / "
+                        f"Approved {bucket['approved']:,.2f} {curr_code}"
+                    ),
+                )
+            )
+    lines.append(("F2", 9, "Service ID | Provider | Target % | Uptime % | Claim(m) | MTTR | Est. Credit | Approved"))
+
+    for r in report.rows[:34]:
+        tgt = f"{r.target_availability_pct:g}%" if r.target_availability_pct is not None else "Best-Effort"
+        if r.is_service_days_unit:
+            est_s = f"{r.estimated_service_days}d"
+            app_s = f"{r.approved_service_days}d"
+        elif r.currency == "USD":
+            est_s = f"${r.estimated_credit_usd:,.2f}"
+            app_s = f"${r.approved_credit_usd:,.2f}"
+        else:
+            est_s = f"{r.estimated_credit_currency:,.2f} {r.currency}"
+            app_s = f"{r.approved_credit_currency:,.2f} {r.currency}"
+        lines.append(
+            (
+                "F1",
+                8,
+                (
+                    f"{r.service_identifier[:20]} | {r.provider[:18]} | {tgt} | "
+                    f"{r.monthly_uptime_pct:.4f}% | {r.claimable_downtime_minutes:.1f} | "
+                    f"{r.mttr_breach_count} | {est_s} | {app_s}"
+                ),
+            )
+        )
+    lines.append(("F1", 7, LEGAL_EVIDENTIARY_NOTICE[:115]))
+    lines.append(("F1", 7, LEGAL_EVIDENTIARY_NOTICE[115:]))
+
+    stream_cmds = ["BT"]
+    y = 752
+    for font_key, pt_size, raw_txt in lines:
+        stream_cmds.append(f"/{font_key} {pt_size} Tf 1 0 0 1 36 {y} Tm ({_pdf_escape(raw_txt)}) Tj")
+        y -= pt_size + 6
+    stream_cmds.append("ET")
+    content_bytes = "\n".join(stream_cmds).encode("latin-1")
+
+    objects = [
+        b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+        (
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            b"/Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>\nendobj\n"
+        ),
+        b"4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+        b"5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n",
+        f"6 0 obj\n<< /Length {len(content_bytes)} >>\nstream\n".encode("ascii")
+        + content_bytes
+        + b"\nendstream\nendobj\n",
+    ]
+
+    pdf = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for obj in objects:
+        offsets.append(len(pdf))
+        pdf.extend(obj)
+
+    xref_pos = len(pdf)
+    pdf.extend(f"xref\n0 {len(offsets)}\n0000000000 65535 f \n".encode("ascii"))
+    for off in offsets[1:]:
+        pdf.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+    pdf.extend(
+        f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii")
+    )
+    return bytes(pdf)

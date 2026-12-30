@@ -27,6 +27,7 @@ from sla_punk.monitor import (
     ingest_http_access_log_jsonl,
     select_routine_and_escalation_probes,
 )
+from sla_punk.notifications import process_inbound_carrier_mime_message
 from sla_punk.probes import get_probe_plugin
 from sla_punk.reporting import prune_and_rollup_raw_metrics
 from sla_punk.scheduler import compute_staggered_offsets, parse_ics_maintenance_windows
@@ -250,6 +251,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_ingest.add_argument("--interval-minutes", type=int, default=5, help="Evaluation window size in minutes.")
     p_ingest.add_argument("--db", type=Path, default=Path("data/slapunk.sqlite3"))
 
+    p_email = sub.add_parser(
+        "ingest-email",
+        help="Ingest RFC 5322 carrier .eml message(s) for .ics maintenance windows and ticket RFO attachments.",
+    )
+    p_email.add_argument("--eml", type=Path, required=True, help="Path to an .eml file or directory of .eml files.")
+    p_email.add_argument("--service-id", default="*", help="Default service identifier for .ics maintenance attachments.")
+    p_email.add_argument("--db", type=Path, default=Path("data/slapunk.sqlite3"))
+
     p_agent = sub.add_parser(
         "agent",
         help="Run remote multi-vantage spoke probes and push HMAC-signed telemetry to a central SLA PUNK hub.",
@@ -472,6 +481,30 @@ def _dispatch_cli(args: argparse.Namespace) -> int:
             if stats["breached_windows"] > 0:
                 any_breach = True
         return 2 if any_breach else 0
+    if args.command == "ingest-email":
+        key = os.environ.get("SLA_PUNK_MASTER_KEY") or generate_master_key()
+        db = create_storage_engine(db_path=args.db)
+        db.init_schema()
+        eml_files = [args.eml] if args.eml.is_file() else sorted(args.eml.rglob("*.eml"))
+        if not eml_files:
+            print(f"No .eml files found at {args.eml}", file=sys.stderr)
+            return 1
+        tot_maint = 0
+        tot_rfo = 0
+        for ef in eml_files:
+            st = process_inbound_carrier_mime_message(
+                raw_mime_bytes=ef.read_bytes(),
+                storage=db,
+                master_key=key,
+                default_service_id=args.service_id,
+            )
+            tot_maint += st["imported_maintenance_windows"]
+            tot_rfo += st["matched_rfo_incidents"]
+        print(
+            f"[INGESTED EMAIL] Processed {len(eml_files)} message(s): "
+            f"{tot_maint} maintenance window(s), {tot_rfo} incident RFO update(s)."
+        )
+        return 0
     if args.command == "agent" and args.agent_cmd == "probe":
         shared_key = (
             os.environ.get("SLA_PUNK_AGENT_SHARED_KEY", "").strip()

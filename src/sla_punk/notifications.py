@@ -5,23 +5,37 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import email.policy
+import hashlib
 import html
+import os
 import smtplib
 import ssl
+import uuid
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from email.message import EmailMessage
+from email.parser import BytesParser
 from typing import Any
 
 import httpx
 
-from sla_punk.evidence import LEGAL_EVIDENTIARY_NOTICE, ArbitrationEvidenceBundle
+from sla_punk.evidence import (
+    LEGAL_EVIDENTIARY_NOTICE,
+    ArbitrationEvidenceBundle,
+    compute_contract_sha256,
+    current_vantage_hostname,
+    derive_ed25519_private_key_pem_from_master_key,
+    freeze_evidence_bundle,
+    read_local_ntp_status,
+)
 from sla_punk.incidents import (
     ClaimStatus,
     CreditEstimate,
     IncidentRecord,
     compute_claim_deadlines,
 )
+from sla_punk.scheduler import parse_ics_maintenance_windows
 from sla_punk.schema import (
     ClockStartsOn,
     CreditIssuance,
@@ -493,3 +507,111 @@ def evaluate_due_reminders(
                 )
 
     return reminders
+
+
+def process_inbound_carrier_mime_message(
+    raw_mime_bytes: bytes,
+    storage: Any,
+    master_key: str,
+    default_service_id: str = "*",
+) -> dict[str, int]:
+    """Ingest an RFC 5322 carrier `.eml` for `.ics` maintenance windows and ticket RFO attachments (`BKL-05`)."""
+    msg = BytesParser(policy=email.policy.default).parsebytes(raw_mime_bytes)
+    sender = str(msg.get("From") or "unknown-sender")
+    subject = str(msg.get("Subject") or "")
+    message_id = str(msg.get("Message-ID") or "")
+    date_hdr = str(msg.get("Date") or "")
+
+    plain_chunks: list[str] = []
+    ics_blobs: list[str] = []
+    attachment_digests: list[str] = []
+
+    for part in msg.walk():
+        if part.is_multipart():
+            continue
+        ctype = part.get_content_type().lower()
+        fname = (part.get_filename() or "").strip()
+        payload_bytes = part.get_payload(decode=True) or b""
+
+        if ctype == "text/calendar" or fname.lower().endswith(".ics"):
+            ics_blobs.append(payload_bytes.decode("utf-8", errors="replace"))
+        elif ctype == "text/plain" and not fname:
+            text_val = payload_bytes.decode("utf-8", errors="replace")
+            plain_chunks.append(text_val)
+            if "BEGIN:VCALENDAR" in text_val:
+                ics_blobs.append(text_val)
+        elif fname:
+            sha = hashlib.sha256(payload_bytes).hexdigest()
+            attachment_digests.append(f"Attachment `{fname}` ({ctype}, {len(payload_bytes)} bytes) sha256={sha}")
+
+    imported_maint = 0
+    for ics_text in ics_blobs:
+        for win in parse_ics_maintenance_windows(ics_text, default_service_id=default_service_id):
+            storage.add_maintenance_window(
+                service_identifier=win.service_id,
+                start_utc=win.start_utc,
+                end_utc=win.end_utc,
+                reason=win.reason,
+                created_by=f"inbound-email:{sender[:60]}",
+            )
+            imported_maint += 1
+
+    body_text = "\n".join(plain_chunks).strip()
+    combined_search = f"{subject}\n{body_text}"
+    matched_rfo = 0
+    signing_pem = (
+        os.environ.get("SLA_PUNK_EVIDENCE_PRIVATE_KEY", "").strip()
+        or derive_ed25519_private_key_pem_from_master_key(master_key)
+    )
+    ntp = read_local_ntp_status()
+    now_utc = datetime.now(UTC)
+
+    for inc_row in storage.list_incidents():
+        inc_id = str(inc_row["incident_id"])
+        tkt_num = str(inc_row.get("carrier_ticket_number") or "").strip()
+        matched_by_id = inc_id in combined_search
+        matched_by_tkt = bool(tkt_num) and tkt_num in combined_search
+        if not (matched_by_id or matched_by_tkt):
+            continue
+
+        rfo_excerpt = (body_text.splitlines()[0] if body_text else subject)[:240].strip()
+        storage.update_incident_claim(
+            incident_id=inc_id,
+            status=ClaimStatus.RFO_RECEIVED,
+            carrier_ticket_number=tkt_num or None,
+            rfo_summary=rfo_excerpt or subject,
+            now_utc=now_utc,
+            actor_email=sender,
+            actor_role="external_carrier",
+            auth_method="inbound_email",
+            event_note=f"Inbound carrier RFO email ingested ({message_id or subject})",
+        )
+
+        contract, _ = storage.get_incident_contract(inc_id)
+        c_sha = compute_contract_sha256(contract) if contract is not None else ""
+        prev_hash = storage.get_latest_evidence_hash(inc_id)
+        raw_logs = [
+            f"[Inbound Carrier Email RFO] From={sender} | Date={date_hdr} | Message-ID={message_id} | Subject={subject}",
+            body_text or "(empty plain-text body)",
+            *attachment_digests,
+        ]
+        bundle = freeze_evidence_bundle(
+            bundle_id=f"EV-{uuid.uuid4().hex[:8].upper()}",
+            incident_id=inc_id,
+            raw_logs=raw_logs,
+            prev_hash=prev_hash,
+            created_at_utc=now_utc,
+            ntp_clock_offset_ms=ntp.offset_ms if ntp.offset_ms is not None else 0.0,
+            ntp_sync_status=ntp.source if ntp.synchronized else f"unsynced:{ntp.source}",
+            provenance="inbound_carrier_email_rfo",
+            vantage_host=current_vantage_hostname(),
+            contract_sha256=c_sha,
+            signing_private_key_pem=signing_pem,
+        )
+        storage.append_evidence_bundle(bundle)
+        matched_rfo += 1
+
+    return {
+        "imported_maintenance_windows": imported_maint,
+        "matched_rfo_incidents": matched_rfo,
+    }

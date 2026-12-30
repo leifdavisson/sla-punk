@@ -56,7 +56,7 @@ flowchart LR
 - **Validation & Web Framework:** [Pydantic v2](https://docs.pydantic.dev/), [PyYAML](https://pyyaml.org/), [FastAPI](https://fastapi.tiangolo.com/), [HTMX](https://htmx.org/), and [Tailwind CSS](https://tailwindcss.com/)
 - **Network & Protocol Probes:** [iputils `ping`](https://github.com/iputils/iputils), [MTR](https://www.bitwizard.nl/mtr/), [Trippy (`trip`)](https://trippy.rs/), [RFC 5357 TWAMP](https://datatracker.ietf.org/doc/html/rfc5357) (`udp_dataplane`), [iPerf3](https://iperf.fr/), [Microsoft `ethr`](https://github.com/microsoft/ethr), and [HTTPX](https://www.python-httpx.org/)
 - **Time Sync & Cryptographic Verification:** [Chrony (`chronyc`)](https://chrony-project.org/), Linux Kernel `ntp_adjtime()`, [systemd `timedatectl`](https://www.freedesktop.org/software/systemd/man/latest/timedatectl.html), [Python `cryptography` (Fernet & RFC 8032 Ed25519)](https://cryptography.io/), [RFC 3161 Time-Stamp Protocol](https://datatracker.ietf.org/doc/html/rfc3161) / [OpenSSL `ts`](https://docs.openssl.org/3.5/man1/openssl-ts/), and [GNU coreutils `sha256sum`](https://www.gnu.org/software/coreutils/)
-- **Storage, Metrics & Relays:** [SQLite](https://www.sqlite.org/), [PostgreSQL](https://www.postgresql.org/), [Prometheus OpenMetrics](https://prometheus.io/), [LibreNMS](https://www.librenms.org/), [Microsoft Graph `Mail.Send`](https://learn.microsoft.com/en-us/graph/api/user-sendmail), and [Google Workspace SMTP Relay](https://support.google.com/a/answer/2956491)
+- **Storage, Metrics, ITSM & Relays:** [SQLite](https://www.sqlite.org/), [PostgreSQL](https://www.postgresql.org/), [Prometheus OpenMetrics](https://prometheus.io/), [LibreNMS](https://www.librenms.org/), [Jira Service Management](https://www.atlassian.com/software/jira/service-management), [ServiceNow](https://www.servicenow.com/), [Zendesk](https://www.zendesk.com/), [HaloPSA](https://halopsa.com/), [Freshservice](https://www.freshworks.com/freshservice/), [Microsoft Graph `Mail.Send`](https://learn.microsoft.com/en-us/graph/api/user-sendmail), and [Google Workspace SMTP Relay](https://support.google.com/a/answer/2956491)
 
 ---
 
@@ -180,7 +180,7 @@ Loaded via `resolve_system_config()` (`src/sla_punk/schema.py`), which merges `c
 | `app.host` | `"0.0.0.0"` | **Active Metadata** | Default bind interface for `sla-punk daemon start` (overridable via `--host`). |
 | `app.port` | `8080` | **Active Metadata** | Default HTTP listen port for `sla-punk daemon start` (overridable via `--port`). |
 | `app.storage_timezone` | `"UTC"` | **Active (Enforced)** | All database timestamps, SHA-256 evidence chains, and exported logs are stored strictly in RFC 3339 UTC to avoid DST ambiguity during arbitration. |
-| `app.display_timezone` | `"America/Los_Angeles"` | **Reserved / Roadmap Declaration** | Reserved for client-side/localized UI timestamp rendering alongside canonical UTC timestamps (all legal views currently display explicit UTC). |
+| `app.display_timezone` | `"America/Los_Angeles"` | **Active (Wired End-to-End)** | Renders local operator timezone alongside canonical RFC 3339 UTC timestamps on `/services/{service_id}` via `format_utc_with_display_tz()`. |
 
 ### 3.2 `security` (`SecuritySettings` & `BreakGlassSettings`)
 | YAML Key | Default | Wiring Status | Purpose |
@@ -201,7 +201,7 @@ Loaded via `resolve_system_config()` (`src/sla_punk/schema.py`), which merges `c
 | `sso.auto_monitor_sso_sla` | `AutoMonitorSsoSlaSettings` | **Active (Section)** | Controls automatic provisioning of an SLA contract for the organization's own SSO provider during setup. |
 | `auto_monitor_sso_sla.enabled_on_setup` | `true` | **Active Metadata** | Default checked state for *Auto-Monitor SSO Provider SLA* in `/admin/sso-setup` and `sla-punk setup-sso`. |
 | `auto_monitor_sso_sla.prompt_admin_for_mrc` | `true` | **Active Metadata** | Prompts administrator for monthly identity licensing spend (`--mrc`) so SLA credit tiers compute dollar recovery. |
-| `auto_monitor_sso_sla.probe_endpoints` | `["oidc_discovery", "jwks_uri", "token_health", "vendor_status_feed"]` | **Reserved / Partial** | `oidc_discovery` (`/.well-known/openid-configuration`) and `vendor_status_feed` are provisioned automatically from `templates/providers/sso_identity/`; `jwks_uri` and `token_health` are reserved synthetic multi-step OIDC probe targets. |
+| `auto_monitor_sso_sla.probe_endpoints` | `["oidc_discovery", "jwks_uri", "token_health", "vendor_status_feed"]` | **Active (Wired End-to-End)** | Auto-provisions `oidc_deep_health` (`/.well-known/openid-configuration` -> `jwks_uri` key-set validation + synthetic `token_endpoint` reachability) and `vendor_status_feed` during SSO setup. |
 | `sso.role_mapping` | `RoleMappingSettings` | **Active (Wired End-to-End)** | Maps OIDC `groups` / `roles` JWT claims to RBAC roles (`neteng`, `helpdesk`, `cbo`). |
 | `role_mapping.default_role` | `"helpdesk"` | **Active (Wired End-to-End)** | Fallback `UserRole` passed into `exchange_oidc_code_and_map_role()` in `webapp.py` when no group claim matches. |
 | `role_mapping.group_claims` | `{neteng:[...], helpdesk:[...], cbo:[...]}` | **Active (Wired End-to-End)** | Group-to-role dictionary passed from `SystemConfig` into `exchange_oidc_code_and_map_role()` during OIDC login callbacks. |

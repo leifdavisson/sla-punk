@@ -38,7 +38,11 @@ from sla_punk.evidence import (
     read_local_ntp_status,
     verify_evidence_chain,
 )
-from sla_punk.exporters import WebhookTargetType, render_prometheus_metrics
+from sla_punk.exporters import (
+    WebhookTargetType,
+    extract_itsm_inbound_sync_fields,
+    render_prometheus_metrics,
+)
 from sla_punk.incidents import (
     ClaimStatus,
     IncidentRecord,
@@ -58,7 +62,13 @@ from sla_punk.notifications import (
     send_via_google_workspace_relay,
     send_via_m365_graph,
 )
-from sla_punk.reporting import generate_monthly_cbo_report, render_monthly_report_csv
+from sla_punk.reporting import (
+    format_utc_with_display_tz,
+    generate_monthly_cbo_report,
+    render_inline_svg_sparkline,
+    render_monthly_report_csv,
+    render_monthly_report_pdf,
+)
 from sla_punk.scheduler import compute_staggered_offsets, parse_ics_maintenance_windows
 from sla_punk.schema import (
     ClockStartsOn,
@@ -220,7 +230,7 @@ _DASHBOARD_TMPL = """
       <tbody>
         {% for item in service_rows %}
           <tr>
-            <td><strong>{{ item.contract.name }}</strong></td>
+            <td><a href="/services/{{ item.contract.service_identifier }}" style="color:#1e3a8a;text-decoration:none;"><strong>{{ item.contract.name }}</strong></a></td>
             <td>{{ item.contract.provider }}</td>
             <td><span class="badge" style="background:#e2e8f0;">{{ item.contract.service_category.value }}</span> ({{ item.contract.sla_tier_mode.value }})</td>
             <td><code>{{ item.contract.service_identifier }}</code></td>
@@ -1534,7 +1544,8 @@ def create_app(
         </div>
         <div class="no-print" style="display:flex;gap:0.6rem;">
           <a href="/reports/monthly.csv?year={{ report.year }}&amp;month={{ report.month }}" class="btn btn-primary" style="text-decoration:none;">Download CSV</a>
-          <button onclick="window.print()" class="btn btn-secondary">Print / Save PDF</button>
+          <a href="/reports/monthly.pdf?year={{ report.year }}&amp;month={{ report.month }}" class="btn btn-primary" style="text-decoration:none;background:#0f766e;">Download Executive PDF</a>
+          <button onclick="window.print()" class="btn btn-secondary">Print</button>
         </div>
       </div>
 
@@ -1630,6 +1641,147 @@ def create_app(
             content=csv_body,
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": f'attachment; filename="sla_punk_report_{y}_{m:02d}.csv"'},
+        )
+
+    @app.get("/reports/monthly.pdf")
+    def monthly_report_pdf(
+        request: Request,
+        year: int | None = None,
+        month: int | None = None,
+    ) -> Response:
+        _require_roles(request, {UserRole.NETENG, UserRole.HELPDESK, UserRole.CBO})
+        now = datetime.now(UTC)
+        y = year or now.year
+        m = month or now.month
+        rep = generate_monthly_cbo_report(db, year=y, month=m)
+        pdf_bytes = render_monthly_report_pdf(rep)
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="sla_punk_report_{y}_{m:02d}.pdf"'},
+        )
+
+    _SERVICE_DETAIL_TMPL = """
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;">
+        <div>
+          <h2 style="font-size:1.25rem;font-weight:700;">{{ contract.name }} (<code>{{ contract.service_identifier }}</code>)</h2>
+          <p style="color:#475569;font-size:0.9rem;margin-top:0.25rem;">
+            Provider: <strong>{{ contract.provider }}</strong> |
+            Category: <code>{{ contract.service_category.value }}</code> |
+            Mode: <code>{{ contract.sla_tier_mode.value }}</code> |
+            Target: <code>{{ contract.probe_config.target or 'Draft' }}</code> |
+            Display Timezone: <code>{{ display_tz }}</code>
+          </p>
+        </div>
+        <div style="display:flex;gap:0.5rem;">
+          <a href="/contracts/{{ contract.service_identifier }}/edit" class="btn btn-secondary" style="text-decoration:none;">Edit Contract YAML</a>
+          <a href="/" class="btn btn-secondary" style="text-decoration:none;">Back to Dashboard</a>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 style="font-size:1.05rem;font-weight:700;margin-bottom:0.75rem;">Zero-CDN Historical Telemetry Sparklines</h3>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:0.85rem;">
+        <div>{{ svg_latency | safe }}</div>
+        <div>{{ svg_loss | safe }}</div>
+        <div>{{ svg_jitter | safe }}</div>
+        <div>{{ svg_throughput | safe }}</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 style="font-size:1.05rem;font-weight:700;margin-bottom:0.65rem;">Recent Probe Telemetry (UTC + {{ display_tz }})</h3>
+      {% if recent_rows %}
+        <table>
+          <thead>
+            <tr>
+              <th>Timestamp (UTC &amp; Local)</th>
+              <th>Probe</th>
+              <th>Status</th>
+              <th>Latency / Jitter / Loss / BW</th>
+              <th>Executed Command</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for pr in recent_rows %}
+              <tr>
+                <td><code>{{ pr.dual_timestamp }}</code></td>
+                <td><code>{{ pr.probe_type }}</code></td>
+                <td>
+                  {% if pr.succeeded %}
+                    <span class="badge" style="background:#dcfce7;color:#166534;">OK</span>
+                  {% else %}
+                    <span class="badge" style="background:#fee2e2;color:#991b1b;">FAIL</span>
+                  {% endif %}
+                </td>
+                <td>{{ pr.metrics_summary }}</td>
+                <td><code>{{ pr.executed_command }}</code></td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      {% else %}
+        <p style="color:#64748b;">No probe telemetry recorded yet.</p>
+      {% endif %}
+    </div>
+    """
+
+    @app.get("/services/{service_id}", response_class=HTMLResponse)
+    def service_detail_page(service_id: str, request: Request) -> HTMLResponse:
+        user = _require_roles(request, {UserRole.NETENG, UserRole.HELPDESK, UserRole.CBO})
+        contract = db.get_contract(service_id)
+        if contract is None:
+            raise HTTPException(status_code=404, detail="Service not found.")
+
+        recent = list(reversed(db.get_recent_probe_results(service_id, limit=30)))
+        rollups = list(reversed(db.list_hourly_rollups(service_id)[:48]))
+        lat_vals = [float(r["avg_latency_ms"]) for r in rollups if r.get("avg_latency_ms") is not None] + [
+            r.latency_ms for r in recent if r.latency_ms is not None
+        ]
+        loss_vals = [
+            float(r["max_packet_loss_pct"]) for r in rollups if r.get("max_packet_loss_pct") is not None
+        ] + [r.packet_loss_pct for r in recent if r.packet_loss_pct is not None]
+        jit_vals = [r.jitter_ms for r in recent if r.jitter_ms is not None]
+        bw_vals = [r.throughput_mbps for r in recent if r.throughput_mbps is not None]
+
+        display_tz = sys_cfg.app.display_timezone
+        recent_rows = []
+        for pr in reversed(recent):
+            parts = []
+            if pr.latency_ms is not None:
+                parts.append(f"{pr.latency_ms:.2f} ms")
+            if pr.jitter_ms is not None:
+                parts.append(f"jit {pr.jitter_ms:.2f} ms")
+            if pr.packet_loss_pct is not None:
+                parts.append(f"loss {pr.packet_loss_pct:g}%")
+            if pr.throughput_mbps is not None:
+                parts.append(f"{pr.throughput_mbps:.1f} Mbps")
+            recent_rows.append(
+                {
+                    "dual_timestamp": format_utc_with_display_tz(pr.timestamp_utc.isoformat(), display_tz),
+                    "probe_type": pr.probe_type,
+                    "succeeded": pr.succeeded,
+                    "metrics_summary": " | ".join(parts) or "—",
+                    "executed_command": pr.executed_command,
+                }
+            )
+
+        return _render_page(
+            jinja_env,
+            f"Service {contract.name}",
+            _SERVICE_DETAIL_TMPL,
+            current_user=user,
+            monitor_active=auto_monitor.is_running,
+            needs_breakglass_rotation=_needs_bg_rotation(user),
+            contract=contract,
+            display_tz=display_tz,
+            svg_latency=render_inline_svg_sparkline(lat_vals, "Latency", "ms", stroke="#1d4ed8"),
+            svg_loss=render_inline_svg_sparkline(loss_vals, "Packet Loss", "%", stroke="#b91c1c"),
+            svg_jitter=render_inline_svg_sparkline(jit_vals, "Jitter", "ms", stroke="#b45309"),
+            svg_throughput=render_inline_svg_sparkline(bw_vals, "Throughput", "Mbps", stroke="#047857"),
+            recent_rows=recent_rows,
         )
 
     @app.get("/metrics")
@@ -1802,10 +1954,13 @@ def create_app(
 
     _WEBHOOKS_TMPL = """
     <div class="card">
-      <h2 style="font-size:1.15rem;font-weight:700;margin-bottom:0.4rem;">Outbound NOC &amp; Status-Page Webhooks</h2>
+      <h2 style="font-size:1.15rem;font-weight:700;margin-bottom:0.4rem;">Outbound NOC, Status-Page &amp; Two-Way ITSM Webhooks</h2>
       <p style="color:#475569;font-size:0.88rem;margin-bottom:0.85rem;">
         Automatically push SLA breaches and recoveries to <strong>Slack</strong>, <strong>Microsoft Teams</strong>,
-        <strong>PagerDuty Events v2</strong>, <strong>LibreNMS</strong>, or <strong>Uptime Kuma Push Monitors</strong>.
+        <strong>PagerDuty Events v2</strong>, <strong>LibreNMS</strong>, <strong>Uptime Kuma Push Monitors</strong>,
+        and ITSM helpdesks (<strong>ServiceNow</strong>, <strong>Jira Service Management</strong>,
+        <strong>Zendesk</strong>, <strong>HaloPSA</strong>, <strong>Freshservice</strong>; inbound ticket/RFO sync via
+        HMAC-signed <code>POST /api/v1/itsm/ticket-sync</code>).
         All webhook URLs and bearer tokens are Fernet-encrypted at rest (<code>SLA_PUNK_MASTER_KEY</code>).
       </p>
       <form method="post" action="/admin/webhooks/add" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0.8rem;">
@@ -1929,5 +2084,50 @@ def create_app(
             raise HTTPException(status_code=422, detail="Missing `service_identifier` or `vantage_id`.")
         rep_id = db.record_vantage_report(payload)
         return JSONResponse({"status": "recorded", "report_id": rep_id}, status_code=201)
+
+    @app.post("/api/v1/itsm/ticket-sync")
+    async def sync_inbound_itsm_ticket_webhook(request: Request) -> JSONResponse:
+        raw_body = await request.body()
+        if len(raw_body) > 131_072:
+            raise HTTPException(status_code=413, detail="ITSM webhook payload exceeds 128 KiB limit.")
+        try:
+            payload = json.loads(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=400, detail="Malformed JSON body.") from exc
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=422, detail="ITSM webhook body must be a JSON object.")
+
+        sig = request.headers.get("X-SLA-Punk-Signature", "")
+        itsm_key = os.environ.get("SLA_PUNK_ITSM_WEBHOOK_KEY", "").strip() or resolved_key
+        if not verify_vantage_report_hmac(payload, sig, itsm_key):
+            raise HTTPException(status_code=401, detail="Invalid or missing X-SLA-Punk-Signature HMAC.")
+
+        extracted = extract_itsm_inbound_sync_fields(payload)
+        inc_id = extracted["incident_id"]
+        if not inc_id:
+            raise HTTPException(status_code=422, detail="Could not locate `incident_id` in ITSM payload.")
+        if db.get_incident(inc_id) is None:
+            raise HTTPException(status_code=404, detail=f"Incident `{inc_id}` not found.")
+
+        new_st = ClaimStatus.RFO_RECEIVED if extracted["rfo_summary"] else ClaimStatus.TICKET_OPENED
+        db.update_incident_claim(
+            incident_id=inc_id,
+            status=new_st,
+            carrier_ticket_number=extracted["carrier_ticket_number"],
+            rfo_summary=extracted["rfo_summary"],
+            actor_email="itsm-connector@sla-punk.local",
+            actor_role="helpdesk",
+            auth_method="itsm_webhook",
+            event_note="Two-way ITSM webhook ticket/RFO synchronization",
+        )
+        return JSONResponse(
+            {
+                "status": "synced",
+                "incident_id": inc_id,
+                "new_status": new_st.value,
+                "carrier_ticket_number": extracted["carrier_ticket_number"],
+            },
+            status_code=200,
+        )
 
     return app

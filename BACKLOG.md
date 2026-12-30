@@ -19,28 +19,20 @@ This backlog tracks all planned features beyond `v0.2.0`, grouped by target mile
 - **Modules:** `src/sla_punk/incidents.py`, `src/sla_punk/reporting.py`
 - **Status:** Implemented `evaluate_mttr_breach()` and `MonthlyServiceReportRow.mttr_breach_count` CSV/Report tracking (optional standalone `mttr_credit_tiers` schedule remains available as future extension).
 
-### BKL-03: Two-Way ITSM / Help Desk Ticket Connectors
+### BKL-03: Two-Way ITSM / Help Desk Ticket Connectors — ✅ SHIPPED (Staged for Next Release)
 - **Personas:** Tier-1 Help Desk, Network Engineering
 - **Modules:** `src/sla_punk/exporters.py`, `src/sla_punk/webapp.py`
-- **Context:** Automatically bridge SLA PUNK incidents with enterprise ticketing desks ([Jira Service Management](https://www.atlassian.com/software/jira/service-management), [ServiceNow](https://www.servicenow.com/), [Zendesk](https://www.zendesk.com/), [HaloPSA](https://halopsa.com/), and [Freshservice](https://www.freshworks.com/freshservice/)).
-- **Acceptance Criteria:**
-  - [ ] Outbound connector opens an internal Help Desk ticket with the pre-filled carrier NOC draft and `arbitration_evidence.log` attached.
-  - [ ] Inbound webhook listener updates `carrier_ticket_number`, `ticket_opened_at_utc`, and `rfo_summary` automatically—silencing `clock_starts_on: ticket_open` urgency alarms as soon as the agent logs the vendor ticket in their PSA.
+- **Status:** Added outbound webhook formatters for [Jira Service Management](https://www.atlassian.com/software/jira/service-management), [ServiceNow](https://www.servicenow.com/), [Zendesk](https://www.zendesk.com/), [HaloPSA](https://halopsa.com/), and [Freshservice](https://www.freshworks.com/freshservice/), plus HMAC-authenticated inbound `POST /api/v1/itsm/ticket-sync` (`extract_itsm_inbound_sync_fields()`) updating `carrier_ticket_number`, `ticket_opened_at_utc`, and `rfo_summary` to silence `ticket_open` alarms automatically.
 
-### BKL-04: Multi-Endpoint Synthetic OIDC Probes (`jwks_uri` & `token_health`)
+### BKL-04: Multi-Endpoint Synthetic OIDC Probes (`jwks_uri` & `token_health`) — ✅ SHIPPED (Staged for Next Release)
 - **Personas:** Network Engineering, Identity Admins
 - **Modules:** `src/sla_punk/setup_wizard.py`, `src/sla_punk/probes.py`
-- **Context:** Activate the remaining `jwks_uri` and `token_health` items in `sso.auto_monitor_sso_sla.probe_endpoints` (`config/sla-punk.default.yaml`) so signing-key rotation failures or OAuth2 token endpoint 5xx errors are caught even when `/.well-known/openid-configuration` remains CDN-cached.
-- **Acceptance Criteria:**
-  - [ ] Parse `jwks_uri` and `token_endpoint` dynamically from OIDC discovery JSON and validate JWKS key-set JSON + synthetic unauthenticated token endpoint reachability.
+- **Status:** Implemented `OidcDeepHealthProbe` (`oidc_deep_health`, dynamically validating [OpenID Connect Discovery 1.0](https://openid.net/specs/openid-connect-discovery-1_0.html) `/.well-known/openid-configuration` -> `jwks_uri` signing keys + synthetic `token_endpoint` POST) and wired automatic provisioning into `configure_sso_and_provision_sla()`.
 
-### BKL-05: Inbound Carrier NOC / RFO & Maintenance Email Ingestion (Optional)
+### BKL-05: Inbound Carrier NOC / RFO & Maintenance Email Ingestion — ✅ SHIPPED (Staged for Next Release)
 - **Personas:** Help Desk, Business Office (CBO)
-- **Modules:** `src/sla_punk/notifications.py`, `src/sla_punk/scheduler.py`
-- **Context:** Optional read-only Microsoft Graph / IMAP mailbox poller for `sla-alerts@yourorg.org`.
-- **Acceptance Criteria:**
-  - [ ] Auto-ingest inbound carrier `.ics` maintenance attachments into `maintenance_windows` (tagged `pending_review` or `active`).
-  - [ ] Match inbound carrier replies containing `ETS-*` / `CM-*` ticket numbers and freeze vendor RFO text/PDF hashes into the incident's SHA-256 chain.
+- **Modules:** `src/sla_punk/notifications.py`, `src/sla_punk/cli.py`
+- **Status:** Implemented `process_inbound_carrier_mime_message()` and `sla-punk ingest-email --eml ...` to auto-import [RFC 5545](https://datatracker.ietf.org/doc/html/rfc5545) `.ics` maintenance attachments from [RFC 5322](https://datatracker.ietf.org/doc/html/rfc5322) `.eml` messages and freeze matched carrier RFO replies + PDF SHA-256 digests (`provenance="inbound_carrier_email_rfo"`) into the incident's Ed25519-signed SHA-256 chain.
 
 ---
 
@@ -61,19 +53,15 @@ This backlog tracks all planned features beyond `v0.2.0`, grouped by target mile
 - **Modules:** `src/sla_punk/probes.py`, `src/sla_punk/scheduler.py`, `src/sla_punk/monitor.py`
 - **Status:** Implemented zero-subprocess `/proc/net/route` default-gateway auto-discovery (`detect_linux_default_gateway()`, wired to `scheduler.local_canary.auto_detect_default_gateway`) and `try_bind_socket_to_device()` (`SO_BINDTODEVICE` / source-IP binding).
 
-### BKL-09: Service Detail Historical Sparklines, Display Timezones & Signed CBO PDFs
+### BKL-09: Service Detail Historical Sparklines, Display Timezones & Executive CBO PDFs — ✅ SHIPPED (Staged for Next Release)
 - **Personas:** Network Engineering, Help Desk, Business Office (CBO)
 - **Modules:** `src/sla_punk/webapp.py`, `src/sla_punk/reporting.py`
-- **Acceptance Criteria:**
-  - [ ] `/services/{service_id}` detail page rendering zero-CDN inline SVG latency, packet-loss, jitter, and `iperf3` throughput trend charts from `probe_hourly_rollups`.
-  - [ ] Activate `app.display_timezone` (`config/sla-punk.default.yaml`) to show local operator time alongside canonical RFC 3339 UTC timestamps in the Web UI.
-  - [ ] One-click server-rendered PDF export for Monthly CBO Executive SLA & Credit Recovery board packets.
+- **Status:** Added `/services/{service_id}` with zero-CDN inline `<svg>` latency, packet-loss, jitter, and throughput sparklines (`render_inline_svg_sparkline()`), dual UTC + `app.display_timezone` timestamps (`format_utc_with_display_tz()`), and zero-dependency `%PDF-1.4` Executive CBO Board Packet export (`GET /reports/monthly.pdf`).
 
-### BKL-10: Live Containerized PostgreSQL 19 CI Matrix Job
+### BKL-10: Live Containerized [PostgreSQL 19](https://www.postgresql.org/) CI Matrix Job — ✅ SHIPPED (Staged for Next Release)
 - **Personas:** Maintainers / Contributors
-- **Modules:** `.github/workflows/ci.yml`, `tests/integration/`
-- **Acceptance Criteria:**
-  - [ ] Add a `services: postgres: postgres:19-alpine` job in `.github/workflows/ci.yml` running the full storage, append-only PL/pgSQL trigger, and Playwright E2E suite against a live PostgreSQL 19 service container alongside SQLite.
+- **Modules:** `.github/workflows/ci.yml`, `docker-compose.yml`, `tests/integration/test_live_postgres_engine.py`
+- **Status:** Added `postgres19-integration` job (`services: postgres: postgres:19-alpine`) in `.github/workflows/ci.yml` verifying live CRUD, hourly rollups, and PL/pgSQL `slapunk_enforce_append_only()` triggers, plus explicit `PGDATA` volume compatibility in `docker-compose.yml`.
 
 ---
 

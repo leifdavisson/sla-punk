@@ -227,8 +227,14 @@ def test_playwright_real_browser_full_webui_offline_resilience_and_punk_zine(
             page.fill('input[name="url"]', "https://kuma.local/api/push/SECRET-PW-KUMA-TOKEN")
             page.click('button:has-text("Save Encrypted Webhook Target")')
             page.wait_for_url(base_url + "/admin/webhooks")
+            page.fill('input[name="name"]', "Playwright ServiceNow ITSM")
+            page.select_option('select[name="target_type"]', "servicenow")
+            page.fill('input[name="url"]', "https://instance.service-now.com/api/now/table/incident")
+            page.click('button:has-text("Save Encrypted Webhook Target")')
+            page.wait_for_url(base_url + "/admin/webhooks")
             wh_html = page.content()
             assert "Playwright Uptime Kuma Push" in wh_html
+            assert "Playwright ServiceNow ITSM" in wh_html
             assert "SECRET-PW-KUMA-TOKEN" not in wh_html
 
             # D. Contract Import Page: Copy buttons update state cleanly even without clipboard permission
@@ -291,7 +297,17 @@ monitored_service:
             page.wait_for_url(base_url + "/")
             page.click('button:has-text("Probe Now")')
             page.wait_for_url(base_url + "/")
+            page.click('button:has-text("Probe Now")')
+            page.wait_for_url(base_url + "/")
             assert "UP" in page.locator("main").inner_text()
+
+            # E2. Service Detail Page (`/services/PW-API-01`): Zero-CDN inline SVG sparklines + dual UTC/local TZ
+            page.click('a[href="/services/PW-API-01"]')
+            page.wait_for_url(base_url + "/services/PW-API-01")
+            assert page.locator("svg polyline").count() >= 1
+            assert "Display Timezone:" in page.locator("main").inner_text()
+            page.click('a:has-text("Back to Dashboard")')
+            page.wait_for_url(base_url + "/")
 
             # F. Log Breach -> Verify urgent ticket banner -> Approve $145.00 credit -> Verify Audit Trail & ZIP
             page.click('button:has-text("Log Breach")')
@@ -324,13 +340,22 @@ monitored_service:
             )
             assert chk.returncode == 0, chk.stdout + chk.stderr
 
-            # G. Monthly Report CSV, Sign Out, and Punk Zine Landing Page (`docs/index.html`)
+            # G. Monthly Report CSV + Executive PDF Board Packet, Sign Out, and Punk Zine Landing Page (`docs/index.html`)
             page.click('a[href="/reports/monthly"]')
             with page.expect_download() as csv_dl:
                 page.click('a:has-text("Download CSV")')
             csv_path = tmp_path / csv_dl.value.suggested_filename
             csv_dl.value.save_as(str(csv_path))
             assert "PW-API-01" in csv_path.read_text(encoding="utf-8")
+
+            with page.expect_download() as pdf_dl:
+                page.click('a:has-text("Download Executive PDF")')
+            pdf_path = tmp_path / pdf_dl.value.suggested_filename
+            pdf_dl.value.save_as(str(pdf_path))
+            pdf_bytes = pdf_path.read_bytes()
+            assert pdf_bytes.startswith(b"%PDF-1.4")
+            assert b"PW-API-01" in pdf_bytes
+            assert pdf_bytes.rstrip().endswith(b"%%EOF")
 
             page.click('a[href="/auth/logout"]')
             page.wait_for_url(base_url + "/auth/login")
