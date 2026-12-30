@@ -70,9 +70,9 @@ SLA PUNK ships two hardened [GitHub Actions](https://docs.github.com/en/actions)
 - **Permissions:** Strictly read-only (`permissions: contents: read`).
 - **What It Enforces:**
   1. Installs `iputils-ping`, `mtr-tiny`, `iperf3`, and `groff-base` on `ubuntu-latest`.
-  2. Sets up Python (`actions/setup-python@v5`) and installs `.[dev]`.
-  3. Runs [Ruff](https://docs.astral.sh/ruff/) (`ruff check src tests`), [pytest](https://docs.pytest.org/) (`pytest -v`), `sla-punk validate templates/providers` (29/29 presets), `bash -n scripts/deploy-iperf3-receiver.sh`, and `groff -man -Tutf8 -ww man/sla-punk.1`.
-  4. Executes a `docker/build-push-action@v6` (`push: false`) container build verification so broken `Dockerfile` changes never merge into `main`.
+  2. Sets up Python (`actions/setup-python@v7`) and installs `.[dev]`.
+  3. Runs [Ruff](https://docs.astral.sh/ruff/) (`ruff check src tests`), [pytest](https://docs.pytest.org/) (`pytest -v`), `sla-punk validate templates/providers` (31/31 presets), `bash -n scripts/deploy-iperf3-receiver.sh`, and `groff -man -Tutf8 -ww man/sla-punk.1`.
+  4. Executes a `docker/build-push-action@v7` (`push: false`) container build verification so broken `Dockerfile` changes never merge into `main`.
 - **Recommended Repository Branch Protection (`Settings -> Branches -> main`):**
   - Require status checks `lint-test-and-manpage` and `docker-build-check` to pass before merging.
   - Require pull request reviews and linear history.
@@ -82,7 +82,7 @@ SLA PUNK ships two hardened [GitHub Actions](https://docs.github.com/en/actions)
 - **Jobs & Least-Privilege Permissions:**
   1. **`verify-and-build-dist` (`contents: read`):** Re-runs the full test/template/`groff` gate, verifies that `CHANGELOG.md` contains an explicit `## [<tag-without-v>]` section (failing the release early if changelog notes were forgotten!), builds Python wheel + sdist (`python -m build`), extracts the version's Markdown release notes from `CHANGELOG.md`, and generates `SHA256SUMS.txt` covering wheels, tarballs, `man/sla-punk.1`, and `scripts/deploy-iperf3-receiver.sh`.
   2. **`publish-ghcr` (`contents: read`, `packages: write`):** Authenticates to [GitHub Container Registry (GHCR)](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry) using the built-in `GITHUB_TOKEN` (no external PAT required!) and pushes `ghcr.io/<owner>/sla-punk:<version>`, `<major>.<minor>`, and `latest` with OCI provenance labels.
-  3. **`publish-github-release` (`contents: write`):** Publishes the GitHub Release via `softprops/action-gh-release@v2` using the extracted `CHANGELOG.md` section as the release body and attaches `dist/*`, `man/sla-punk.1`, `scripts/deploy-iperf3-receiver.sh`, and `SHA256SUMS.txt`.
+  3. **`publish-github-release` (`contents: write`):** Publishes the GitHub Release via `softprops/action-gh-release@v3` using the extracted `CHANGELOG.md` section as the release body and attaches `dist/*`, `man/sla-punk.1`, `scripts/deploy-iperf3-receiver.sh`, and `SHA256SUMS.txt`.
   4. **`deploy-pages` (`contents: read`, `pages: write`, `id-token: write`):** Deploys the `docs/` directory (including the 80s/90s Punk Zine landing page `docs/index.html`, `docs/quickstart.md`, `docs/yaml-wiring-and-reference.md`, and `docs/release-checklist.md`) to [GitHub Pages](https://docs.github.com/en/pages).
 - **One-Time GitHub Repository Settings Required Before First Release:**
   1. **GitHub Pages Source:** Go to `Settings -> Pages -> Build and deployment` and set **Source** to **GitHub Actions** (so `deploy-pages` can publish `docs/`).
