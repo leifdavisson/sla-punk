@@ -146,7 +146,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="SLA PUNK — Service, Circuit, SSO, Website & API SLA Notifier CLI.",
         epilog=LEGAL_EVIDENTIARY_NOTICE,
     )
-    parser.add_argument("--version", action="version", version="sla-punk 0.2.0")
+    parser.add_argument("--version", action="version", version="sla-punk 0.3.0")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_val = sub.add_parser("validate", help="Validate a contract YAML file or directory of presets.")

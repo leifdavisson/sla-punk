@@ -10,6 +10,10 @@ and all releases are distributed under the [GNU Affero General Public License v3
 
 ## [Unreleased]
 
+---
+
+## [0.3.0] - 2026-12-29
+
 ### Added
 - **Service Detail Inline SVG Sparklines, Display Timezones & Executive CBO PDF Packets (`BKL-09`):**
   - Added `/services/{service_id}` zero-CDN inline `<svg>` latency, packet-loss, jitter, and throughput sparklines (`render_inline_svg_sparkline()`), dual canonical UTC + local `app.display_timezone` rendering (`format_utc_with_display_tz()`), and zero-dependency `%PDF-1.4` Executive CBO Board Packet export (`GET /reports/monthly.pdf`).
@@ -43,14 +47,15 @@ and all releases are distributed under the [GNU Affero General Public License v3
   - Added `docs/legal-evidence-and-litigation-log.md` and enforced `--enforce-auth` (`SLA_PUNK_ENFORCE_AUTH=1`) by default in `Dockerfile` and `docker-compose.yml` (`BKL-16`, *In re Vee Vinhnee* compliance).
 
 ### Fixed
-- Bundled `templates/` and `config/` inside built Python wheels (`pyproject.toml` Hatchling `force-include`) and added `resolve_bundled_path()` so `sla-punk daemon start` and `setup-sso` resolve all 29 provider presets and BYO-LLM prompts when launched from any working directory.
+- Bundled `templates/` and `config/` inside built Python wheels (`pyproject.toml` Hatchling `force-include`) and added `resolve_bundled_path()` so `sla-punk daemon start` and `setup-sso` resolve all 31 provider presets and BYO-LLM prompts when launched from any working directory.
+- Added explicit `port` option support to `build_iperf3_command()` and `Iperf3BandwidthProbe.execute()` alongside `"host:port"` target parsing for multi-circuit private [iPerf3](https://iperf.fr/) receivers.
 - Updated Dashboard, Incident Detail, and Monthly CBO Report HTML views to display non-USD (`CNY`, `EUR`, `GBP`) credits and subtotals distinctly without polluting USD exposure totals.
 - Updated `Dockerfile` to install `".[postgres]"` (`psycopg`) matching `docker-compose.yml`, updated `.github/workflows/release.yml` to install the headless [Playwright](https://playwright.dev/python/) Chromium binary before E2E verification, enabled SQLite `WAL` mode + `15s` busy timeout, and added friendly CLI error handling + malformed JSON/date `400` guards.
 - Aligned global Microsoft and Google SLA contract templates and `service_days` credit accounting against live endpoints and published SLAs: updated `microsoft_365.yaml` (`claim_deadline_anchor: end_of_following_month` + `[200, 301, 302]` Exchange Front-End status codes) and `m365_21vianet_exchange_teams.yaml` (`[200, 301, 302]`), expanded `microsoft_entra_id.yaml` to the full 4-tier `10% / 25% / 50% / 100%` CSLA schedule, added Google Cloud Compute Engine's 1-minute consecutive `"Downtime Period"` floor (`min_continuous_outage_minutes: 1.0`), and isolated Google Workspace `service_days` approvals (`approved_service_days` / `total_approved_service_days`) from USD monetary totals across Dashboard, Monthly CBO Reports, CSV exports, and Prometheus `/metrics`.
 - Completed a full 31-contract catalog & live-endpoint audit: eliminated `240`..`241` minute floating-point credit-tier dead zones across all carrier presets and `estimate_service_credit()`, enabled `follow_redirects=True` in `StatusPageFeedProbe`, updated live status feeds & headers for Okta (`OktaTrustRSS`), Anthropic (`status.claude.com/history.atom`), and Stripe (`stripestatus.com/history.atom`), enforced `clock_starts_on: ticket_open` + 30-day claims on AT&T ADI and Spectrum Enterprise DFI/MAN, wired `end_of_following_month` deadlines on Twilio (`SLA Claim` subject) & Cloudflare Enterprise, and wired Fastly's `7.2`-hour `chronic_outage_rule` termination right.
 
-### Planned
-- All 17 items in [BACKLOG.md](./BACKLOG.md) (`BKL-01`..`BKL-17`) are now implemented and verified for `v0.3.0`.
+### Verified
+- All 17 items in [BACKLOG.md](./BACKLOG.md) (`BKL-01`..`BKL-17`) shipped and verified across `193` automated unit, integration, contract-traceability, live [PostgreSQL 19](https://www.postgresql.org/), [OpenSSL `ts -verify`](https://docs.openssl.org/3.5/man1/openssl-ts/), and headless [Playwright](https://playwright.dev/python/) Chromium E2E tests.
 
 ---
 

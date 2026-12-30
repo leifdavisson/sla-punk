@@ -822,7 +822,7 @@ def create_app(
 
     app = FastAPI(
         title="SLA PUNK Operations & Credit Recovery Portal",
-        version="0.2.0",
+        version="0.3.0",
         lifespan=_lifespan,
     )
 

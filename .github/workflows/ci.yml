@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   lint-test-and-manpage:
-    name: Lint, Pytest, 29 Templates & Man Page
+    name: Lint, Pytest, 31 Templates & Man Page
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -41,7 +41,7 @@ jobs:
       - name: Run full pytest suite (unit, integration, security, E2E, contract plans)
         run: pytest -v
 
-      - name: Validate all 29 provider contract YAML templates
+      - name: Validate all 31 provider contract YAML templates
         run: sla-punk validate templates/providers
 
       - name: Lint companion iPerf3 deployment shell script
@@ -60,6 +60,7 @@ jobs:
           POSTGRES_DB: slapunk_test
           POSTGRES_USER: slapunk
           POSTGRES_PASSWORD: slapunk_ci_test
+          PGDATA: /var/lib/postgresql/data/pgdata
         ports:
           - 5432:5432
         options: >-
