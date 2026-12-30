@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 import zipfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -40,7 +41,7 @@ def test_out_of_directory_cwd_resolves_29_presets_and_prompts_and_wheel_bundles_
     whl_dir = tmp_path / "wheel_out"
     whl_dir.mkdir()
     proc = subprocess.run(
-        ["python3", "-m", "pip", "wheel", "--no-deps", "--no-build-isolation", "-w", str(whl_dir), str(project_root)],
+        [sys.executable, "-m", "pip", "wheel", "--no-deps", "--no-build-isolation", "-w", str(whl_dir), str(project_root)],
         capture_output=True,
         text=True,
         check=False,
