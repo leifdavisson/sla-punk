@@ -3,7 +3,7 @@
 > **License:** [GNU AGPLv3](https://www.gnu.org/licenses/agpl-3.0.en.html) (`SPDX-License-Identifier: AGPL-3.0-or-later`)  
 > **Current Shipped Milestone:** `v0.3.0` (31 Provider Templates, Courtroom-Hardened Ed25519 + RFC 3161 TSA Arbitration Vault, Multi-Vantage Signed Spokes, Two-Way ITSM Sync, Deep OIDC Probes, Inbound Carrier `.eml` / `.ics` / RFO Ingestion, Passive `5xx` Access-Log Importer, Zero-CDN SVG Sparklines, Executive CBO `%PDF-1.4` Board Packets, and Live PostgreSQL 19 + Playwright Chromium CI)
 
-This backlog tracks shipped features through `v0.3.0` (`17/17` items completed), grouped by target milestone, user persona (**Network Engineering**, **Help Desk**, **Business Office / CBO**), affected modules, and acceptance criteria.
+This backlog tracks shipped features through `v0.3.0` (`17` items completed) plus upcoming `v0.4.0+` security and operational roadmap items, grouped by target milestone, user persona (**Network Engineering**, **Help Desk**, **Business Office / CBO**), affected modules, and acceptance criteria.
 
 ---
 
@@ -87,5 +87,19 @@ Derived from our verified case-law and adversarial cross-examination audit in [d
 ### BKL-16: Production `--enforce-auth` Default in Container Entrypoint (*In re Vee Vinhnee* Compliance) — ✅ SHIPPED (Shipped in `v0.3.0`)
 - **Status:** Defaulted `Dockerfile` and `docker-compose.yml` to `SLA_PUNK_ENFORCE_AUTH=1` / `--enforce-auth`.
 
-### BKL-17: Off-Host WORM / Webhook Witness Streaming — ✅ SHIPPED (Webhook Witness Receipt Streaming Staged; Native S3 PutObject Optional)
+### BKL-17: Off-Host WORM / Webhook Witness Streaming — ✅ SHIPPED (Shipped in `v0.3.0`; Native S3 PutObject Optional)
 - **Status:** Added `WebhookTargetType.EVIDENCE_WITNESS` real-time signed `evidence_bundle_frozen` receipt streaming on every frozen bundle.
+
+---
+
+## Target `v0.4.0` — Zero-Plaintext Secret Custody & Unattended Power-Outage Recovery
+
+### BKL-18: `*_FILE` `tmpfs` Secrets, Linux `systemd-creds` TPM 2.0 Sealing & Vault Injectors — 📋 PLANNED
+- **Personas:** Network Engineering, Security / Compliance, Business Office (CBO)
+- **Modules:** `src/sla_punk/auth_and_mail.py`, `src/sla_punk/webapp.py`, `src/sla_punk/cli.py`, `docker-compose.yml`, `.env.example`, `man/sla-punk.1`
+- **Problem Statement:** Storing `SLA_PUNK_MASTER_KEY`, `SLA_PUNK_EVIDENCE_PRIVATE_KEY`, `SLA_PUNK_BREAKGLASS_PASSWORD_HASH`, `SLA_PUNK_AGENT_SHARED_KEY`, `SLA_PUNK_ITSM_WEBHOOK_KEY`, and `POSTGRES_PASSWORD` in a plaintext `.env` file exposes credentials via `docker inspect`, `/proc/<pid>/environ`, and off-site disk backups (placing the database ciphertext and decryption/signing keys inside the same snapshot and weakening *In re Vee Vinhnee* forensic custody separation).
+- **Acceptance Criteria:**
+  1. **Unified `resolve_secret()` Loader (`*_FILE` -> `$CREDENTIALS_DIRECTORY` -> Env Fallback):** Resolve any `SLA_PUNK_*` or `DATABASE_URL` secret first from `<VAR>_FILE` (RAM-backed `tmpfs` mounts such as `/run/secrets/<name>` in [Docker Compose Secrets](https://docs.docker.com/compose/how-tos/use-secrets/), [Podman Secrets](https://docs.podman.io/en/latest/markdown/podman-secret.1.html), and [Kubernetes Secrets](https://kubernetes.io/docs/concepts/configuration/secret/)), second from `$CREDENTIALS_DIRECTORY/<credential_id>`, and third from environment variables for local development.
+  2. **Hardware TPM 2.0 Unattended Power-Outage Boot ([`systemd-creds`](https://www.freedesktop.org/software/systemd/man/latest/systemd-creds.html)):** Ship a reference `deploy/systemd/sla-punk.service` unit with `LoadCredentialEncrypted=` (`systemd-creds encrypt --with-key=host+tpm2`) so bare-metal and vTPM hosts unseal `SLA_PUNK_MASTER_KEY` and `SLA_PUNK_EVIDENCE_PRIVATE_KEY` into RAM automatically after AC power restoration while keeping stolen disks/backups undecryptable off-host.
+  3. **Container & Vault Hygiene:** Update `docker-compose.yml` to support `POSTGRES_PASSWORD_FILE` and `secrets:` `tmpfs` mounts alongside documented runtime injection recipes for [SOPS](https://github.com/getsops/sops) + [age](https://github.com/FiloSottile/age), [Bitwarden CLI](https://bitwarden.com/help/cli/) (`bw-env`), and [OpenBao](https://openbao.org/).
+  4. **Fail-Closed Startup Guard:** Emit a clear startup warning (or strict `--require-pinned-key` refusal in `--enforce-auth` production mode) if neither `SLA_PUNK_MASTER_KEY_FILE`, `$CREDENTIALS_DIRECTORY/sla_punk_master_key`, nor `SLA_PUNK_MASTER_KEY` is configured, preventing accidental ephemeral RAM-key generation before an operator saves encrypted SMTP/SSO/webhook secrets.
