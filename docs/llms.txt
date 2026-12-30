@@ -1,0 +1,21 @@
+# SLA PUNK (`sla-punk`) — Contract-Driven SLA Monitor & Tamper-Evident Arbitration Vault
+
+> Self-hosted GNU AGPLv3 circuit, cloud, SSO, website, and API SLA compliance monitor, Ed25519 + RFC 3161 TSA SHA-256 arbitration vault, and credit-recovery platform across Network Engineering, Help Desk, and the Business Office (CBO).
+
+- **Repository**: [https://github.com/leifdavisson/sla-punk](https://github.com/leifdavisson/sla-punk)
+- **Punk Zine Landing Page**: [https://leifdavisson.github.io/sla-punk/](https://leifdavisson.github.io/sla-punk/)
+- **GHCR Container Image**: `ghcr.io/leifdavisson/sla-punk:latest` (`0.3.0`)
+- **License**: [GNU AGPLv3 (`AGPL-3.0-or-later`)](https://www.gnu.org/licenses/agpl-3.0.en.html)
+
+## Core Capabilities (`v0.3.0`)
+
+- **31 Built-In Provider YAML Presets + BYO-LLM Contract Extractor**: Covers Spectrum Enterprise (DFI, E-Line/EP-LAN MAN, Business Coax), AT&T ADI, Verizon IDS, Comcast EDI, Starlink Priority, Lumen, Zayo, Cogent, AWS, Azure, GCP, M365, Google Workspace, Microsoft Entra ID, Okta, 21Vianet China, Cloudflare, Fastly, GitHub, Twilio, OpenAI, Anthropic, and Stripe.
+- **Staggered Non-Colliding Probes & Demarcation Gates**: Derives test intervals from SLA nines, staggers offsets per NIC, checks local LAN gateways (`/proc/net/route`) to exclude CPE power loss, and executes `icmp`, `tcp`, `mtr`, `ecmp_trace` (Trippy Paris / `mtr --udp`), `udp_dataplane` (RFC 5357 TWAMP-lite DSCP), `iperf3`, Microsoft `ethr`, `oidc_deep_health`, `dns_check`, `tls_check`, and `status_page_feed`.
+- **Courtroom-Hardened Arbitration Vault**: Append-only SHA-256 hash chain (`SQLite` + `PostgreSQL 19` WORM triggers), RFC 8032 Ed25519 signatures, pure-Python ASN.1 DER RFC 3161 TSA (`.tsq`/`.tsr`) countersignatures, automated FRE 902(13)/(14) (`28 U.S.C. § 1746`) custodian declarations, kernel `ntp_adjtime()` / `chronyc` offsets, and multi-vantage HMAC spoke quorum (`sla-punk agent probe`).
+- **Help Desk, ITSM & CBO Revenue Workflows**: Flags `clock_starts_on: ticket_open` urgency, syncs two-way with ServiceNow, Jira Service Management, Zendesk, HaloPSA, and Freshservice (`POST /api/v1/itsm/ticket-sync`), ingests carrier `.eml` `.ics` maintenance & RFO PDFs (`sla-punk ingest-email`), ingests passive `5xx` JSONL logs (`sla-punk ingest-logs`), and exports zero-CDN SVG sparklines + `%PDF-1.4` Executive CBO Board Packets.
+
+## Deep Technical Reference
+
+- [Full Technical Reference (`llms-full.txt`)](https://leifdavisson.github.io/sla-punk/llms-full.txt)
+- [YAML Wiring & Schema Reference](https://github.com/leifdavisson/sla-punk/blob/main/docs/yaml-wiring-and-reference.md)
+- [Legal Precedent & Cross-Examination Log](https://github.com/leifdavisson/sla-punk/blob/main/docs/legal-evidence-and-litigation-log.md)

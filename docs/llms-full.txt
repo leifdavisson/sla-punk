@@ -1,0 +1,29 @@
+# SLA PUNK (`sla-punk`) — Full Technical & CLI Digest (`llms-full.txt`)
+
+> Version: `0.3.0` | License: `AGPL-3.0-or-later` | Author: Leif Davisson (`https://github.com/leifdavisson`)
+> Repo: `https://github.com/leifdavisson/sla-punk` | Zine: `https://leifdavisson.github.io/sla-punk/`
+
+## 1. Architecture & Dual Aesthetic
+- **GitHub & Docs (`docs/index.html`)**: 1977 London / 80s SLC Punk ransom-note DIY zine (*Never Mind the Bollocks* typography, spiked Liberty Mohawk & safety-pin inline vector art).
+- **Web Operations Portal (`sla-punk daemon start`, Port `8080`)**: Clean, air-gapped, zero-CDN Corporate "Office" Web UI built with FastAPI, Jinja2, inline CSS, and zero-dependency `<svg>` sparklines for Tier-1 Help Desk, Network Engineering, and Chief Business Officers (CBO).
+- **RBAC & Resilience**: OIDC SSO with PKCE (Microsoft Entra ID, Google Workspace, Okta) mapped to `neteng`, `helpdesk`, and `cbo` roles, backed by an offline RFC 7914 `scrypt` Break-Glass admin login with first-boot rotation.
+
+## 2. CLI Entrypoints (`sla-punk`)
+- `sla-punk validate <file_or_dir>` — Validate single-SKU or multi-SKU YAML contracts against Pydantic v2 schemas.
+- `sla-punk schedule preview <file_or_dir>` — Preview SLA-derived intervals and non-overlapping per-NIC staggered offsets.
+- `sla-punk probe run --contract <yaml> [--include-heavy] [--db <path>]` — Run active probes and persist telemetry + SHA-256 breach bundles.
+- `sla-punk agent probe --hub <url> --vantage-id <id> --asn <AS> --contract <yaml>` — Push HMAC-SHA256 signed spoke telemetry to `POST /api/v1/vantage/report` for multi-ASN quorum corroboration.
+- `sla-punk ingest-logs --contract <yaml> --file <access.jsonl> [--interval-minutes 5]` — Evaluate passive production reverse-proxy JSONL `5xx` error-rate windows against `max_http_error_rate_pct`.
+- `sla-punk ingest-email --eml <file_or_dir>` — Parse inbound RFC 5322 carrier `.eml` messages to import RFC 5545 `.ics` maintenance windows and freeze RFO replies/PDF hashes into the incident evidence chain.
+- `sla-punk maintenance {list,add,delete,import-ics,prune}` — Manage maintenance exclusions and 90-day raw-to-hourly metric rollups.
+- `sla-punk init-key` / `sla-punk init-signing-key` / `sla-punk hash-password` — Generate Fernet master keys, Ed25519 evidence signing keypairs, and `scrypt` Break-Glass hashes.
+- `sla-punk verify-evidence --incident-id <ID> [--public-key <pem>]` & `sla-punk export-evidence --incident-id <ID>` — Verify and export standalone SHA-256 + Ed25519 + RFC 3161 `.tsr` + FRE 902(13)/(14) Arbitration ZIP packages.
+- `sla-punk setup-sso` & `sla-punk daemon start --enforce-auth` — Provision SSO + auto-monitored `oidc_deep_health` contracts and run the 24/7 probe daemon & Web UI.
+
+## 3. Key HTTP & Webhook Endpoints
+- `GET /` — Operations Dashboard (`ticket_open` SLA clock alarms, Chronic Outage ETF-free termination alerts, currency-isolated credit exposure).
+- `GET /services/{service_id}` — Zero-CDN inline `<svg>` sparklines (latency, packet loss, jitter, throughput) and dual UTC + local `display_timezone` telemetry.
+- `GET /incidents/{incident_id}/arbitration.zip` — Offline-verifiable Arbitration ZIP (`evidence_chain.json`, `contract_snapshot.yaml`, `claim_audit_log.json`, `evidence_public_key.pem`, `timestamps/*.tsr`, `FRE_902_13_14_CERTIFICATION.txt`, `VERIFY.md`, `sha256sums.txt`).
+- `GET /reports/monthly`, `/reports/monthly.csv`, `/reports/monthly.pdf` — Fiscal/PAYG/multi-currency & `service_days` CBO reporting and `%PDF-1.4` Executive Board Packet export.
+- `POST /api/v1/vantage/report` & `POST /api/v1/itsm/ticket-sync` — HMAC-SHA256 authenticated spoke telemetry ingestion and two-way ServiceNow / Jira / Zendesk / HaloPSA / Freshservice ticket & RFO synchronization.
+- `GET /metrics` — Prometheus exposition endpoint.
