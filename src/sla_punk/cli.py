@@ -15,7 +15,13 @@ from pathlib import Path
 import httpx
 from pydantic import ValidationError
 
-from sla_punk.auth_and_mail import generate_master_key, hash_break_glass_password
+from sla_punk.auth_and_mail import (
+    generate_master_key,
+    hash_break_glass_password,
+    load_dotenv_file,
+    resolve_or_persist_master_key,
+    validate_break_glass_hash,
+)
 from sla_punk.evidence import (
     LEGAL_EVIDENTIARY_NOTICE,
     export_arbitration_zip,
@@ -28,7 +34,7 @@ from sla_punk.monitor import (
     select_routine_and_escalation_probes,
 )
 from sla_punk.notifications import process_inbound_carrier_mime_message
-from sla_punk.probes import get_probe_plugin
+from sla_punk.probes import check_probe_binaries_preflight, get_probe_plugin
 from sla_punk.reporting import prune_and_rollup_raw_metrics
 from sla_punk.scheduler import compute_staggered_offsets, parse_ics_maintenance_windows
 from sla_punk.schema import (
@@ -82,7 +88,12 @@ def _cmd_schedule_preview(path: Path) -> int:
     contracts: list[MonitoredServiceContract] = []
     for f in files:
         contracts.extend(validate_contracts_yaml_str(f.read_text(encoding="utf-8")))
-    slots = compute_staggered_offsets(contracts, min_gap_sec=sys_cfg.scheduler.min_same_interface_gap_sec)
+    slots = compute_staggered_offsets(
+        contracts,
+        min_gap_sec=sys_cfg.scheduler.min_same_interface_gap_sec,
+        auto_stagger=sys_cfg.scheduler.auto_stagger_offsets,
+        default_intervals_by_sla_pct=sys_cfg.scheduler.default_intervals_by_sla_pct,
+    )
     for slot in slots:
         kind = "HEAVY" if slot.is_heavy_probe else "LIGHT"
         nic = slot.source_binding or "default-route"
@@ -140,6 +151,12 @@ async def _execute_contract_probes(
     return 0 if failures == 0 else 2
 
 
+def _resolve_db_path(cli_db: Path | None) -> Path:
+    if cli_db is not None:
+        return cli_db
+    return Path(os.environ.get("SLA_PUNK_DB_PATH", "data/slapunk.sqlite3"))
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="sla-punk",
@@ -147,6 +164,12 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=LEGAL_EVIDENTIARY_NOTICE,
     )
     parser.add_argument("--version", action="version", version="sla-punk 0.3.0")
+    parser.add_argument(
+        "--env-file",
+        type=Path,
+        default=None,
+        help="Optional path to a .env file (defaults to ./.env or SLA_PUNK_ENV_FILE if present).",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_val = sub.add_parser("validate", help="Validate a contract YAML file or directory of presets.")
@@ -164,7 +187,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--target", type=str, default=None)
     p_run.add_argument("--include-heavy", action="store_true", help="Also execute heavy_probes (e.g., iperf3).")
     p_run.add_argument("--plugins-dir", type=Path, default=None, help="Directory of custom drop-in .py probes.")
-    p_run.add_argument("--db", type=Path, default=Path("data/slapunk.sqlite3"))
+    p_run.add_argument("--db", type=Path, default=None)
 
     p_sso = sub.add_parser("setup-sso", help="Configure OIDC SSO and auto-provision SSO SLA monitoring.")
     p_sso.add_argument("--provider", choices=[p.value for p in SsoProviderType], required=True)
@@ -175,7 +198,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sso.add_argument("--no-auto-sla", action="store_true")
     p_sso.add_argument("--templates-root", type=Path, default=None)
     p_sso.add_argument("--out-dir", type=Path, default=Path("data/contracts"))
-    p_sso.add_argument("--db", type=Path, default=Path("data/slapunk.sqlite3"))
+    p_sso.add_argument("--db", type=Path, default=None)
 
     sub.add_parser("init-key", help="Generate a new SLA_PUNK_MASTER_KEY for .env.")
 
@@ -198,12 +221,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_del = sub.add_parser("delete", help="Remove a monitored contract by service_identifier.")
     p_del.add_argument("--service-id", required=True, help="Service / Circuit / Draft identifier to delete.")
-    p_del.add_argument("--db", type=Path, default=Path("data/slapunk.sqlite3"))
+    p_del.add_argument("--db", type=Path, default=None)
 
     p_ver = sub.add_parser("verify-evidence", help="Cryptographically verify SHA-256 & Ed25519 evidence chain.")
     p_ver.add_argument("--incident-id", required=True)
     p_ver.add_argument("--public-key", type=Path, default=None, help="Optional pinned Ed25519 public key PEM.")
-    p_ver.add_argument("--db", type=Path, default=Path("data/slapunk.sqlite3"))
+    p_ver.add_argument("--db", type=Path, default=None)
 
     p_exp = sub.add_parser(
         "export-evidence",
@@ -211,7 +234,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_exp.add_argument("--incident-id", required=True, help="Incident ID (e.g., INC-00001).")
     p_exp.add_argument("--out-dir", type=Path, default=Path("data/exports"))
-    p_exp.add_argument("--db", type=Path, default=Path("data/slapunk.sqlite3"))
+    p_exp.add_argument("--db", type=Path, default=None)
 
     p_maint = sub.add_parser(
         "maintenance",
@@ -220,27 +243,27 @@ def build_parser() -> argparse.ArgumentParser:
     maint_sub = p_maint.add_subparsers(dest="maint_cmd", required=True)
 
     p_mlist = maint_sub.add_parser("list", help="List scheduled maintenance windows.")
-    p_mlist.add_argument("--db", type=Path, default=Path("data/slapunk.sqlite3"))
+    p_mlist.add_argument("--db", type=Path, default=None)
 
     p_madd = maint_sub.add_parser("add", help="Schedule a new maintenance window in UTC.")
     p_madd.add_argument("--service-id", default="*", help="Service identifier or '*' for all services.")
     p_madd.add_argument("--start", required=True, help="Start timestamp in ISO-8601 UTC (e.g., 2026-12-31T01:00:00Z).")
     p_madd.add_argument("--end", required=True, help="End timestamp in ISO-8601 UTC (e.g., 2026-12-31T03:00:00Z).")
     p_madd.add_argument("--reason", default="Scheduled Maintenance", help="Carrier/CHG maintenance summary.")
-    p_madd.add_argument("--db", type=Path, default=Path("data/slapunk.sqlite3"))
+    p_madd.add_argument("--db", type=Path, default=None)
 
     p_mdel = maint_sub.add_parser("delete", help="Delete a maintenance window by window_id.")
     p_mdel.add_argument("--window-id", required=True)
-    p_mdel.add_argument("--db", type=Path, default=Path("data/slapunk.sqlite3"))
+    p_mdel.add_argument("--db", type=Path, default=None)
 
     p_mics = maint_sub.add_parser("import-ics", help="Import carrier maintenance windows from an RFC 5545 .ics file.")
     p_mics.add_argument("--file", type=Path, required=True, help="Path to .ics calendar file.")
     p_mics.add_argument("--service-id", default="*", help="Service identifier or '*' for global maintenance.")
-    p_mics.add_argument("--db", type=Path, default=Path("data/slapunk.sqlite3"))
+    p_mics.add_argument("--db", type=Path, default=None)
 
     p_mprune = maint_sub.add_parser("prune", help="Roll up and prune raw probe_metrics older than N days.")
     p_mprune.add_argument("--retention-days", type=int, default=90)
-    p_mprune.add_argument("--db", type=Path, default=Path("data/slapunk.sqlite3"))
+    p_mprune.add_argument("--db", type=Path, default=None)
 
     p_ingest = sub.add_parser(
         "ingest-logs",
@@ -249,7 +272,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ingest.add_argument("--contract", type=Path, required=True, help="Path to contract YAML.")
     p_ingest.add_argument("--file", type=Path, required=True, help="Path to production JSONL access log.")
     p_ingest.add_argument("--interval-minutes", type=int, default=5, help="Evaluation window size in minutes.")
-    p_ingest.add_argument("--db", type=Path, default=Path("data/slapunk.sqlite3"))
+    p_ingest.add_argument("--db", type=Path, default=None)
 
     p_email = sub.add_parser(
         "ingest-email",
@@ -257,7 +280,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_email.add_argument("--eml", type=Path, required=True, help="Path to an .eml file or directory of .eml files.")
     p_email.add_argument("--service-id", default="*", help="Default service identifier for .ics maintenance attachments.")
-    p_email.add_argument("--db", type=Path, default=Path("data/slapunk.sqlite3"))
+    p_email.add_argument("--db", type=Path, default=None)
 
     p_agent = sub.add_parser(
         "agent",
@@ -274,9 +297,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_daemon = sub.add_parser("daemon", help="Run SLA PUNK Web UI & background probe daemon.")
     daemon_sub = p_daemon.add_subparsers(dest="daemon_cmd", required=True)
     p_dstart = daemon_sub.add_parser("start", help="Start FastAPI Web UI & probe engine.")
-    p_dstart.add_argument("--host", default="0.0.0.0")
-    p_dstart.add_argument("--port", type=int, default=8080)
-    p_dstart.add_argument("--db", type=Path, default=Path("data/slapunk.sqlite3"))
+    p_dstart.add_argument("--host", default=None)
+    p_dstart.add_argument("--port", type=int, default=None)
+    p_dstart.add_argument("--db", type=Path, default=None)
     p_dstart.add_argument("--templates-root", type=Path, default=None)
     p_dstart.add_argument("--config", type=Path, default=None, help="Path to system config YAML.")
     p_dstart.add_argument("--reload", action="store_true", help="Auto-reload Web UI on code changes.")
@@ -298,12 +321,14 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(list(argv) if argv is not None else None)
     try:
         return _dispatch_cli(args)
-    except (ContractImportError, OSError) as exc:
+    except (ContractImportError, OSError, ValueError) as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)
         return 1
 
 
 def _dispatch_cli(args: argparse.Namespace) -> int:
+    load_dotenv_file(getattr(args, "env_file", None))
+    db_path = _resolve_db_path(getattr(args, "db", None))
 
     if args.command == "init-key":
         print(generate_master_key())
@@ -313,7 +338,10 @@ def _dispatch_cli(args: argparse.Namespace) -> int:
         args.private_out.parent.mkdir(parents=True, exist_ok=True)
         args.public_out.parent.mkdir(parents=True, exist_ok=True)
         args.private_out.write_text(priv_pem, encoding="utf-8")
-        os.chmod(args.private_out, 0o600)
+        try:
+            os.chmod(args.private_out, 0o600)
+        except OSError:
+            pass
         args.public_out.write_text(pub_pem, encoding="utf-8")
         print(f"[GENERATED] Ed25519 private key: {args.private_out} | public key: {args.public_out}")
         return 0
@@ -325,7 +353,7 @@ def _dispatch_cli(args: argparse.Namespace) -> int:
         print(hash_break_glass_password(pw))
         return 0
     if args.command == "delete":
-        db = create_storage_engine(db_path=args.db)
+        db = create_storage_engine(db_path=db_path)
         db.init_schema()
         if db.delete_contract(args.service_id):
             print(f"[DELETED] Removed contract `{args.service_id}` from active monitoring.")
@@ -338,13 +366,15 @@ def _dispatch_cli(args: argparse.Namespace) -> int:
         return _cmd_schedule_preview(args.path)
     if args.command == "probe" and args.probe_cmd == "run":
         contracts = validate_contracts_yaml_str(args.contract.read_text(encoding="utf-8"))
+        for warn_msg in check_probe_binaries_preflight(contracts):
+            print(f"[WARN] {warn_msg}", file=sys.stderr)
         worst_rc = 0
         for contract in contracts:
             rc = asyncio.run(
                 _execute_contract_probes(
                     contract=contract,
                     target_override=args.target,
-                    db_path=args.db,
+                    db_path=db_path,
                     include_heavy=args.include_heavy,
                     plugins_dir=args.plugins_dir,
                 )
@@ -352,8 +382,11 @@ def _dispatch_cli(args: argparse.Namespace) -> int:
             worst_rc = max(worst_rc, rc)
         return worst_rc
     if args.command == "setup-sso":
-        key = os.environ.get("SLA_PUNK_MASTER_KEY") or generate_master_key()
-        db = create_storage_engine(db_path=args.db)
+        uses_pg = bool(
+            os.environ.get("DATABASE_URL", "").strip().startswith(("postgres://", "postgresql://", "postgresql+psycopg://"))
+        )
+        key = resolve_or_persist_master_key(db_path=db_path, require_explicit=uses_pg)
+        db = create_storage_engine(db_path=db_path)
         db.init_schema()
         out_path = configure_sso_and_provision_sla(
             setup_input=SsoConnectorSetupInput(
@@ -372,7 +405,7 @@ def _dispatch_cli(args: argparse.Namespace) -> int:
         print(f"SSO connector `{args.provider}` saved. Auto-SLA contract: {out_path}")
         return 0
     if args.command == "verify-evidence":
-        db = create_storage_engine(db_path=args.db)
+        db = create_storage_engine(db_path=db_path)
         db.init_schema()
         bundles = db.list_evidence_bundles(args.incident_id)
         if not bundles:
@@ -385,7 +418,7 @@ def _dispatch_cli(args: argparse.Namespace) -> int:
         print(f"[TAMPERED] Incident {args.incident_id}: SHA-256/Ed25519 chain verification FAILED!", file=sys.stderr)
         return 2
     if args.command == "export-evidence":
-        db = create_storage_engine(db_path=args.db)
+        db = create_storage_engine(db_path=db_path)
         db.init_schema()
         inc_row = db.get_incident(args.incident_id)
         if inc_row is None:
@@ -415,7 +448,7 @@ def _dispatch_cli(args: argparse.Namespace) -> int:
         print(f"[EXPORTED] {zip_path} (SHA-256 chain verified, contract_sha256={contract_sha})")
         return 0
     if args.command == "maintenance":
-        db = create_storage_engine(db_path=args.db)
+        db = create_storage_engine(db_path=db_path)
         db.init_schema()
         if args.maint_cmd == "list":
             rows = db.list_maintenance_windows()
@@ -458,11 +491,11 @@ def _dispatch_cli(args: argparse.Namespace) -> int:
             )
             return 0
     if args.command == "ingest-logs":
-        key = os.environ.get("SLA_PUNK_MASTER_KEY") or generate_master_key()
-        db = create_storage_engine(db_path=args.db)
-        db.init_schema()
         contracts = validate_contracts_yaml_str(args.contract.read_text(encoding="utf-8"))
         jsonl_body = args.file.read_text(encoding="utf-8")
+        key = resolve_or_persist_master_key(db_path=db_path)
+        db = create_storage_engine(db_path=db_path)
+        db.init_schema()
         any_breach = False
         for contract in contracts:
             db.upsert_contract(contract)
@@ -482,13 +515,13 @@ def _dispatch_cli(args: argparse.Namespace) -> int:
                 any_breach = True
         return 2 if any_breach else 0
     if args.command == "ingest-email":
-        key = os.environ.get("SLA_PUNK_MASTER_KEY") or generate_master_key()
-        db = create_storage_engine(db_path=args.db)
-        db.init_schema()
         eml_files = [args.eml] if args.eml.is_file() else sorted(args.eml.rglob("*.eml"))
         if not eml_files:
             print(f"No .eml files found at {args.eml}", file=sys.stderr)
             return 1
+        key = resolve_or_persist_master_key(db_path=db_path)
+        db = create_storage_engine(db_path=db_path)
+        db.init_schema()
         tot_maint = 0
         tot_rfo = 0
         for ef in eml_files:
@@ -566,24 +599,69 @@ def _dispatch_cli(args: argparse.Namespace) -> int:
     if args.command == "daemon" and args.daemon_cmd == "start":
         import uvicorn
 
+        sys_cfg = resolve_system_config(default_path=args.config)
+        enforce_auth = args.enforce_auth or os.environ.get("SLA_PUNK_ENFORCE_AUTH", "0") == "1"
+        uses_pg = bool(
+            os.environ.get("DATABASE_URL", "").strip().startswith(("postgres://", "postgresql://", "postgresql+psycopg://"))
+        )
+        resolved_key = resolve_or_persist_master_key(
+            db_path=db_path,
+            env_var=sys_cfg.security.master_key_env,
+            require_explicit=enforce_auth or uses_pg,
+        )
+        bg_hash = validate_break_glass_hash(
+            os.environ.get(sys_cfg.security.break_glass_admin.password_hash_env, "")
+        )
+        db = create_storage_engine(db_path=db_path)
+        db.init_schema()
+        if enforce_auth:
+            has_bg = sys_cfg.security.break_glass_admin.enabled and bool(
+                bg_hash or db.get_rotated_break_glass_hash()
+            )
+            has_sso = any(db.get_sso_connector(p.value) is not None for p in SsoProviderType)
+            if not (has_bg or has_sso):
+                raise ValueError(
+                    "Cannot start daemon with --enforce-auth: no valid SLA_PUNK_BREAKGLASS_PASSWORD_HASH "
+                    "(`sla-punk hash-password`) or configured OIDC SSO connector (`sla-punk setup-sso`) found."
+                )
+
+        for warn_msg in check_probe_binaries_preflight(db.list_contracts()):
+            print(f"[WARN] {warn_msg}", file=sys.stderr)
+
+        host = args.host or sys_cfg.app.host
+        port = args.port if args.port is not None else int(os.environ.get("SLA_PUNK_PORT", sys_cfg.app.port))
         enable_mon = not args.no_auto_monitor
-        os.environ["SLA_PUNK_DB_PATH"] = str(args.db)
+        os.environ["SLA_PUNK_DB_PATH"] = str(db_path)
+        os.environ[sys_cfg.security.master_key_env] = resolved_key
         os.environ["SLA_PUNK_ENABLE_AUTO_MONITOR"] = "1" if enable_mon else "0"
-        if args.enforce_auth:
+        if enforce_auth:
             os.environ["SLA_PUNK_ENFORCE_AUTH"] = "1"
+        if args.config is not None:
+            os.environ["SLA_PUNK_CONFIG"] = str(args.config)
+        if args.templates_root is not None:
+            os.environ["SLA_PUNK_TEMPLATES_ROOT"] = str(args.templates_root)
+
         if args.reload:
-            uvicorn.run("sla_punk.webapp:create_app", factory=True, host=args.host, port=args.port, reload=True)
+            uvicorn.run(
+                "sla_punk.webapp:create_app",
+                factory=True,
+                host=host,
+                port=port,
+                reload=True,
+                proxy_headers=True,
+            )
         else:
             from sla_punk.webapp import create_app
 
             app = create_app(
-                db_path=args.db,
+                db_path=db_path,
                 templates_root=args.templates_root or resolve_bundled_path("templates"),
-                enforce_auth=args.enforce_auth,
+                master_key=resolved_key,
+                enforce_auth=enforce_auth,
                 enable_background_monitor=enable_mon,
                 system_config_path=args.config,
             )
-            uvicorn.run(app, host=args.host, port=args.port)
+            uvicorn.run(app, host=host, port=port, proxy_headers=True)
         return 0
     return 1
 

@@ -228,17 +228,66 @@ def estimate_service_credit(
     )
 
 
-def _is_us_federal_fixed_holiday(day: date) -> bool:
-    fixed = {(1, 1), (6, 19), (7, 4), (11, 11), (12, 25)}
-    return (day.month, day.day) in fixed
+_WORKDAY_NAME_TO_IDX = {"MON": 0, "TUE": 1, "WED": 2, "THU": 3, "FRI": 4, "SAT": 5, "SUN": 6}
 
 
-def _add_business_days(start_utc: datetime, business_days: int) -> datetime:
+def _nth_weekday_of_month(year: int, month: int, weekday: int, nth: int) -> date:
+    first = date(year, month, 1)
+    offset = (weekday - first.weekday()) % 7
+    return first + timedelta(days=offset + (nth - 1) * 7)
+
+
+def _last_weekday_of_month(year: int, month: int, weekday: int) -> date:
+    last_day = calendar.monthrange(year, month)[1]
+    last = date(year, month, last_day)
+    offset = (last.weekday() - weekday) % 7
+    return last - timedelta(days=offset)
+
+
+def _is_us_federal_holiday(day: date) -> bool:
+    fixed_dates = ((1, 1), (6, 19), (7, 4), (11, 11), (12, 25))
+    for m, d in fixed_dates:
+        actual = date(day.year, m, d)
+        observed = actual
+        if actual.weekday() == 5:
+            observed = actual - timedelta(days=1)
+        elif actual.weekday() == 6:
+            observed = actual + timedelta(days=1)
+        if day in (actual, observed):
+            return True
+    # Check New Year's Day observed on Dec 31 of preceding year when Jan 1 falls on Saturday
+    next_jan1 = date(day.year + 1, 1, 1)
+    if next_jan1.weekday() == 5 and day == date(day.year, 12, 31):
+        return True
+
+    floating = {
+        _nth_weekday_of_month(day.year, 1, 0, 3),   # Martin Luther King Jr. Day (3rd Mon Jan)
+        _nth_weekday_of_month(day.year, 2, 0, 3),   # Washington's Birthday (3rd Mon Feb)
+        _last_weekday_of_month(day.year, 5, 0),     # Memorial Day (Last Mon May)
+        _nth_weekday_of_month(day.year, 9, 0, 1),   # Labor Day (1st Mon Sep)
+        _nth_weekday_of_month(day.year, 10, 0, 2),  # Columbus / Indigenous Peoples' Day (2nd Mon Oct)
+        _nth_weekday_of_month(day.year, 11, 3, 4),  # Thanksgiving Day (4th Thu Nov)
+    }
+    return day in floating
+
+
+def _add_business_days(
+    start_utc: datetime,
+    business_days: int,
+    workdays: list[str] | None = None,
+    country_holidays: str = "US",
+) -> datetime:
+    allowed_weekdays = (
+        {_WORKDAY_NAME_TO_IDX[w.strip().upper()] for w in workdays if w.strip().upper() in _WORKDAY_NAME_TO_IDX}
+        if workdays
+        else {0, 1, 2, 3, 4}
+    ) or {0, 1, 2, 3, 4}
+    check_us = country_holidays.strip().upper() == "US"
     cursor = start_utc
     added = 0
     while added < business_days:
         cursor += timedelta(days=1)
-        if cursor.weekday() < 5 and not _is_us_federal_fixed_holiday(cursor.date()):
+        if cursor.weekday() in allowed_weekdays and not (check_us and _is_us_federal_holiday(cursor.date())):
             added += 1
     return cursor
 
@@ -246,6 +295,8 @@ def _add_business_days(start_utc: datetime, business_days: int) -> datetime:
 def compute_claim_deadlines(
     incident_end_utc: datetime,
     credit_rules: CreditRules,
+    workdays: list[str] | None = None,
+    country_holidays: str = "US",
 ) -> dict[str, datetime | None]:
     """Compute `ticket_open_deadline`, `initial_notice_deadline` (business days), and `final_claim_deadline`."""
     ticket_deadline = (
@@ -254,7 +305,12 @@ def compute_claim_deadlines(
         else None
     )
     notice_deadline = (
-        _add_business_days(incident_end_utc, credit_rules.initial_notice_business_days)
+        _add_business_days(
+            incident_end_utc,
+            credit_rules.initial_notice_business_days,
+            workdays=workdays,
+            country_holidays=country_holidays,
+        )
         if credit_rules.initial_notice_business_days is not None
         else None
     )

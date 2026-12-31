@@ -5,6 +5,8 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .env
+.slapunk_master.key
+*.key
 config/sla-punk.local.yaml
 data/
 *.sqlite3

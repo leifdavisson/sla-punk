@@ -8,6 +8,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     iperf3 \
     libcap2-bin \
     ca-certificates \
+    && setcap cap_net_raw+ep /usr/bin/ping \
+    && if [ -x /usr/sbin/mtr-packet ]; then setcap cap_net_raw+ep /usr/sbin/mtr-packet; elif [ -x /usr/bin/mtr ]; then setcap cap_net_raw+ep /usr/bin/mtr; fi \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

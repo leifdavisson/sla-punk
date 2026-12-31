@@ -56,24 +56,36 @@ class NicProbeLockRegistry:
             yield
 
 
-def derive_interval_from_sla(availability_pct: float | None, sla_tier_mode: SlaTierMode) -> int:
-    """Derive probe interval (seconds) from contractual availability target."""
+def derive_interval_from_sla(
+    availability_pct: float | None,
+    sla_tier_mode: SlaTierMode,
+    default_intervals_by_sla_pct: dict[str, int] | None = None,
+) -> int:
+    """Derive probe interval (seconds) from contractual availability target and system config map."""
+    cfg_map = default_intervals_by_sla_pct or {}
     if sla_tier_mode == SlaTierMode.BEST_EFFORT or availability_pct is None:
-        return 900
+        return int(cfg_map.get("best_effort", 900))
+    if availability_pct >= 100.0 and "100.0" in cfg_map:
+        return int(cfg_map["100.0"])
     if availability_pct >= 99.999:
-        return 180
+        return int(cfg_map.get("99.999", cfg_map.get("100.0", 180)))
+    if availability_pct >= 99.99 and "99.99" in cfg_map:
+        return int(cfg_map["99.99"])
     if availability_pct >= 99.95:
-        return 300
+        return int(cfg_map.get("99.95", cfg_map.get("99.99", 300)))
     if availability_pct >= 99.9:
-        return 600
-    return 900
+        return int(cfg_map.get("99.9", 600))
+    return int(cfg_map.get("99.0", 900))
 
 
 def compute_staggered_offsets(
     contracts: list[MonitoredServiceContract],
     min_gap_sec: int = 15,
+    auto_stagger: bool = True,
+    default_intervals_by_sla_pct: dict[str, int] | None = None,
 ) -> list[ScheduledProbeSlot]:
     """Assign non-colliding offsets across services sharing the same NIC/route."""
+    effective_gap = max(0, min_gap_sec) if auto_stagger else 0
     nic_cursor: dict[str, int] = defaultdict(int)
     slots: list[ScheduledProbeSlot] = []
 
@@ -84,6 +96,7 @@ def compute_staggered_offsets(
         interval = contract.probe_config.recommended_interval_sec or derive_interval_from_sla(
             contract.sla_targets.availability_pct,
             contract.sla_tier_mode,
+            default_intervals_by_sla_pct=default_intervals_by_sla_pct,
         )
 
         if contract.probe_config.lightweight_probes:
@@ -99,7 +112,7 @@ def compute_staggered_offsets(
                     is_heavy_probe=False,
                 )
             )
-            nic_cursor[nic_key] += min_gap_sec
+            nic_cursor[nic_key] += effective_gap
 
         if contract.probe_config.heavy_probes:
             heavy_interval = max(interval * 4, 900)
@@ -115,7 +128,7 @@ def compute_staggered_offsets(
                     is_heavy_probe=True,
                 )
             )
-            nic_cursor[nic_key] += max(min_gap_sec, 30)
+            nic_cursor[nic_key] += max(effective_gap, 30) if auto_stagger else 0
 
     return slots
 

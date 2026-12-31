@@ -11,11 +11,11 @@ monitored_service:
     billing_cycle_anchor_day: 1
   probe_config:
     source_binding: null
-    local_gateway_canary: "192.168.1.1"
+    local_gateway_canary: null # Auto-detected from host routing table; or set explicit LAN gateway IP
     target: "38.0.0.1"
     recommended_interval_sec: 180
     breach_consecutive_failures: 3
-    lightweight_probes: ["icmp", "tcp", "mtr"]
+    lightweight_probes: ["icmp", "mtr"]
     heavy_probes: []
   sla_targets:
     availability_pct: 100.0

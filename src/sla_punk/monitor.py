@@ -7,6 +7,7 @@ import asyncio
 import html
 import ipaddress
 import json
+import logging
 import os
 import time
 import uuid
@@ -57,6 +58,7 @@ from sla_punk.scheduler import (
     OutageCause,
     classify_outage_cause,
     compute_staggered_offsets,
+    derive_interval_from_sla,
     detect_linux_default_gateway,
     is_in_maintenance_window,
 )
@@ -64,6 +66,7 @@ from sla_punk.schema import MonitoredServiceContract, ServiceCategory
 
 _STAGE2_PROBES = {"mtr", "ecmp_trace", "status_page_feed"}
 _CIRCUIT_CATEGORIES = {ServiceCategory.ISP_CIRCUIT, ServiceCategory.PRIVATE_CIRCUIT}
+_LOG = logging.getLogger("sla_punk.monitor")
 
 
 def select_routine_and_escalation_probes(
@@ -371,6 +374,12 @@ class AutomaticSlaMonitor:
         raw_retention_days: int = 90,
         tsa_url: str | None = None,
         auto_detect_gateway_canary: bool = False,
+        heartbeat_interval_sec: int = 30,
+        max_heartbeat_gap_sec: int | None = None,
+        auto_stagger_offsets: bool = True,
+        default_intervals_by_sla_pct: dict[str, int] | None = None,
+        workdays: list[str] | None = None,
+        country_holidays: str = "US",
     ) -> None:
         self.storage = storage
         self.master_key = master_key
@@ -384,6 +393,17 @@ class AutomaticSlaMonitor:
         self.raw_retention_days = raw_retention_days
         self.tsa_url = (tsa_url or os.environ.get("SLA_PUNK_TSA_URL", "")).strip() or None
         self.auto_detect_gateway_canary = auto_detect_gateway_canary
+        self.heartbeat_interval_sec = max(5, int(heartbeat_interval_sec))
+        self._explicit_max_heartbeat_gap = max_heartbeat_gap_sec is not None
+        self.max_heartbeat_gap_sec = (
+            int(max_heartbeat_gap_sec)
+            if max_heartbeat_gap_sec is not None
+            else max(90, self.heartbeat_interval_sec * 3)
+        )
+        self.auto_stagger_offsets = auto_stagger_offsets
+        self.default_intervals_by_sla_pct = default_intervals_by_sla_pct
+        self.workdays = workdays
+        self.country_holidays = country_holidays
         self._nic_locks = NicProbeLockRegistry()
         self._trackers: dict[str, IncidentTracker] = {}
         self._staged_logs: dict[str, list[str]] = {}
@@ -481,7 +501,12 @@ class AutomaticSlaMonitor:
             single_incident_minutes=incident.downtime_minutes,
         )
         anchor_dt = incident.resolved_at_utc or incident.last_failure_utc
-        deadlines = compute_claim_deadlines(anchor_dt, contract.credit_rules)
+        deadlines = compute_claim_deadlines(
+            anchor_dt,
+            contract.credit_rules,
+            workdays=self.workdays,
+            country_holidays=self.country_holidays,
+        )
         packages = build_breach_notification_packages(
             contract=contract,
             incident=incident,
@@ -696,11 +721,22 @@ class AutomaticSlaMonitor:
                 else:
                     canary_ok = canary_res.succeeded
 
+            svc_interval = contract.probe_config.recommended_interval_sec or derive_interval_from_sla(
+                contract.sla_targets.availability_pct,
+                contract.sla_tier_mode,
+                default_intervals_by_sla_pct=self.default_intervals_by_sla_pct,
+            )
+            standalone_ceiling = svc_interval * (contract.probe_config.breach_consecutive_failures + 1)
+            effective_gap_sec = (
+                self.max_heartbeat_gap_sec
+                if (self._explicit_max_heartbeat_gap or self.is_running)
+                else max(self.max_heartbeat_gap_sec, standalone_ceiling)
+            )
             cause = classify_outage_cause(
                 canary_reachable=canary_ok,
                 last_heartbeat_utc=self.storage.get_last_heartbeat(),
                 now_utc=ts,
-                max_heartbeat_gap_sec=3600,
+                max_heartbeat_gap_sec=effective_gap_sec,
             )
             if cause == OutageCause.PROBE_OFFLINE_GAP:
                 self.storage.record_heartbeat(ts)
@@ -711,12 +747,18 @@ class AutomaticSlaMonitor:
             # Stage 2 Gate B: Gather heavy arbitration proof (`mtr` / `ecmp_trace` / `status_page_feed`)
             async with self._nic_locks.acquire(nic):
                 for esc_name in escalation_probes:
-                    esc_res = await self._resolve_probe(esc_name).execute(target, source_binding=nic, **http_opts)
-                    self.storage.record_probe_result(sid, esc_res)
-                    cmd_note = f" (cmd: {esc_res.executed_command})" if esc_res.executed_command else ""
-                    cycle_logs.append(
-                        f"[{ts.isoformat()}] Stage-2 `{esc_name}`{cmd_note} evidence:\n{esc_res.raw_output}"
-                    )
+                    try:
+                        esc_res = await self._resolve_probe(esc_name).execute(target, source_binding=nic, **http_opts)
+                        self.storage.record_probe_result(sid, esc_res)
+                        cmd_note = f" (cmd: {esc_res.executed_command})" if esc_res.executed_command else ""
+                        cycle_logs.append(
+                            f"[{ts.isoformat()}] Stage-2 `{esc_name}`{cmd_note} evidence:\n{esc_res.raw_output}"
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        _LOG.warning("Stage-2 escalation probe `%s` failed for `%s`: %s", esc_name, sid, exc)
+                        cycle_logs.append(
+                            f"[{ts.isoformat()}] Stage-2 `{esc_name}` execution error: {exc}"
+                        )
 
             # Correlate multi-vantage spoke reports across independent ASNs if present (`BKL-06`)
             if hasattr(self.storage, "get_recent_vantage_reports"):
@@ -872,39 +914,57 @@ class AutomaticSlaMonitor:
         while not self._stop_event.is_set():
             now_utc = datetime.now(UTC)
             now_mono = time.monotonic()
-            self.storage.record_heartbeat(now_utc)
+            try:
+                if now_mono - last_prune_mono >= 86400.0:
+                    last_prune_mono = now_mono
+                    prune_and_rollup_raw_metrics(
+                        self.storage,
+                        now_utc=now_utc,
+                        raw_retention_days=self.raw_retention_days,
+                    )
 
-            if now_mono - last_prune_mono >= 86400.0:
-                last_prune_mono = now_mono
-                prune_and_rollup_raw_metrics(
-                    self.storage,
-                    now_utc=now_utc,
-                    raw_retention_days=self.raw_retention_days,
+                contracts = self.storage.list_contracts()
+                contract_map = {c.service_identifier: c for c in contracts}
+                slots = compute_staggered_offsets(
+                    contracts,
+                    min_gap_sec=self.min_same_interface_gap_sec,
+                    auto_stagger=self.auto_stagger_offsets,
+                    default_intervals_by_sla_pct=self.default_intervals_by_sla_pct,
                 )
 
-            contracts = self.storage.list_contracts()
-            contract_map = {c.service_identifier: c for c in contracts}
-            slots = compute_staggered_offsets(contracts, min_gap_sec=self.min_same_interface_gap_sec)
+                active_keys = {(s.service_id, s.is_heavy_probe) for s in slots}
+                for stale_key in list(next_due):
+                    if stale_key not in active_keys:
+                        next_due.pop(stale_key, None)
 
-            active_keys = {(s.service_id, s.is_heavy_probe) for s in slots}
-            for stale_key in list(next_due):
-                if stale_key not in active_keys:
-                    next_due.pop(stale_key, None)
+                for slot in slots:
+                    slot_key = (slot.service_id, slot.is_heavy_probe)
+                    if slot_key not in next_due:
+                        next_due[slot_key] = boot_mono + float(slot.offset_sec)
+                    if now_mono >= next_due[slot_key]:
+                        next_due[slot_key] = now_mono + float(slot.interval_sec)
+                        contract = contract_map.get(slot.service_id)
+                        if contract is not None:
+                            try:
+                                if slot.is_heavy_probe:
+                                    await self.run_heavy_probe_cycle(contract, now_utc=now_utc)
+                                else:
+                                    await self.run_service_cycle(contract, now_utc=now_utc)
+                            except asyncio.CancelledError:
+                                raise
+                            except Exception:  # noqa: BLE001
+                                _LOG.exception(
+                                    "Background probe cycle failed for service `%s` (heavy=%s); continuing loop.",
+                                    slot.service_id,
+                                    slot.is_heavy_probe,
+                                )
 
-            for slot in slots:
-                slot_key = (slot.service_id, slot.is_heavy_probe)
-                if slot_key not in next_due:
-                    next_due[slot_key] = boot_mono + float(slot.offset_sec)
-                if now_mono >= next_due[slot_key]:
-                    next_due[slot_key] = now_mono + float(slot.interval_sec)
-                    contract = contract_map.get(slot.service_id)
-                    if contract is not None:
-                        if slot.is_heavy_probe:
-                            await self.run_heavy_probe_cycle(contract, now_utc=now_utc)
-                        else:
-                            await self.run_service_cycle(contract, now_utc=now_utc)
-
-            await self._evaluate_all_reminders(now_utc)
+                self.storage.record_heartbeat(now_utc)
+                await self._evaluate_all_reminders(now_utc)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                _LOG.exception("Background monitor tick encountered an unexpected error; continuing loop.")
 
             try:
                 await asyncio.wait_for(self._stop_event.wait(), timeout=poll_tick_sec)

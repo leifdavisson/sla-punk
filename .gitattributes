@@ -1,0 +1,11 @@
+# Enforce LF line endings so shell scripts, Dockerfiles, man pages, and YAML presets
+# never break with CRLF (`\r\n`) when cloned on Windows (`core.autocrlf=true`).
+* text=auto eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.toml text eol=lf
+*.md text eol=lf
+*.1 text eol=lf
+Dockerfile text eol=lf

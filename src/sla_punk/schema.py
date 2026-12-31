@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from enum import StrEnum
 from pathlib import Path
@@ -95,11 +96,14 @@ class HttpProbeConfig(BaseModel):
         return [] if v is None else list(v)
 
 
+_PLACEHOLDER_TARGET_TOKENS = ("REPLACE-", "${", "api.vendor.example")
+
+
 class ProbeConfig(BaseModel):
     source_binding: str | None = None
     local_gateway_canary: str | None = None
     target: str | None = None
-    recommended_interval_sec: int = Field(default=300, ge=10)
+    recommended_interval_sec: int | None = Field(default=None, ge=10)
     breach_consecutive_failures: int = Field(default=3, ge=1)
     lightweight_probes: list[str] = Field(default_factory=lambda: ["icmp", "tcp", "mtr"])
     heavy_probes: list[str] = Field(default_factory=list)
@@ -107,8 +111,8 @@ class ProbeConfig(BaseModel):
 
     @field_validator("recommended_interval_sec", mode="before")
     @classmethod
-    def _default_interval(cls, v: Any) -> int:
-        return 300 if v is None else int(v)
+    def _default_interval(cls, v: Any) -> int | None:
+        return None if v is None else int(v)
 
     @field_validator("breach_consecutive_failures", mode="before")
     @classmethod
@@ -122,7 +126,10 @@ class ProbeConfig(BaseModel):
 
     @property
     def is_probe_ready(self) -> bool:
-        return bool(self.target and self.target.strip())
+        if not self.target or not self.target.strip():
+            return False
+        cleaned = self.target.strip()
+        return not any(tok in cleaned for tok in _PLACEHOLDER_TARGET_TOKENS)
 
 
 class SlaTargets(BaseModel):
@@ -649,10 +656,14 @@ def _deep_merge_dicts(base: dict[str, Any], override: dict[str, Any]) -> dict[st
 
 
 def resolve_bundled_path(rel_path: str) -> Path:
-    """Resolve `templates` or `config/...` from CWD first, then bundled wheel data, then repo root."""
+    """Resolve `templates` or `config/...` from CWD (if valid), bundled wheel data, or repo root."""
     cwd_candidate = Path(rel_path)
     if cwd_candidate.exists():
-        return cwd_candidate
+        if rel_path == "templates" or rel_path.startswith("templates/"):
+            if (Path("templates") / "providers").is_dir():
+                return cwd_candidate
+        else:
+            return cwd_candidate
     pkg_dir = Path(__file__).resolve().parent
     wheel_candidate = pkg_dir / "_bundled" / rel_path
     if wheel_candidate.exists():
@@ -668,8 +679,23 @@ def resolve_system_config(
     local_override_path: Path | None = None,
 ) -> SystemConfig:
     """Resolve `SystemConfig` by merging `config/sla-punk.default.yaml` with `config/sla-punk.local.yaml`."""
-    def_file = default_path or resolve_bundled_path("config/sla-punk.default.yaml")
-    loc_file = local_override_path or Path("config/sla-punk.local.yaml")
+    env_cfg = os.environ.get("SLA_PUNK_CONFIG", "").strip()
+    def_file = (
+        default_path
+        or (Path(env_cfg) if env_cfg else None)
+        or resolve_bundled_path("config/sla-punk.default.yaml")
+    )
+    if local_override_path is not None:
+        loc_file = local_override_path
+    else:
+        cwd_loc = Path("config/sla-punk.local.yaml")
+        repo_loc = Path(__file__).resolve().parents[2] / "config/sla-punk.local.yaml"
+        if cwd_loc.is_file():
+            loc_file = cwd_loc
+        elif "PYTEST_CURRENT_TEST" not in os.environ and repo_loc.is_file():
+            loc_file = repo_loc
+        else:
+            loc_file = cwd_loc
 
     combined: dict[str, Any] = {}
     if def_file.is_file():

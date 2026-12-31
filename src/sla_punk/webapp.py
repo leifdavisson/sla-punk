@@ -8,6 +8,7 @@ import json
 import os
 import secrets
 import tempfile
+import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -24,8 +25,11 @@ from sla_punk.auth_and_mail import (
     UserRole,
     decrypt_secret,
     encrypt_secret,
-    generate_master_key,
     hash_break_glass_password,
+    load_dotenv_file,
+    resolve_or_persist_master_key,
+    validate_break_glass_hash,
+    validate_master_key,
     verify_break_glass_password,
 )
 from sla_punk.evidence import (
@@ -758,6 +762,17 @@ def _render_page(jinja_env: Environment, title: str, inner_tmpl: str, **ctx: Any
     return HTMLResponse(full)
 
 
+def _is_https_request(request: Request) -> bool:
+    if request.url.scheme == "https":
+        return True
+    fwd_proto = request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().lower()
+    return fwd_proto == "https"
+
+
+_OIDC_FLOW_TTL_SEC = 600.0
+_OIDC_FLOW_MAX_PENDING = 256
+
+
 def create_app(
     db_path: Path | None = None,
     templates_root: Path | None = None,
@@ -771,18 +786,42 @@ def create_app(
     system_config_path: Path | None = None,
     database_url: str | None = None,
 ) -> FastAPI:
+    load_dotenv_file()
     sys_cfg = resolve_system_config(default_path=system_config_path)
     resolved_db = db_path or Path(os.environ.get("SLA_PUNK_DB_PATH", "data/slapunk.sqlite3"))
-    resolved_templates = templates_root or resolve_bundled_path("templates")
+    env_templates = os.environ.get("SLA_PUNK_TEMPLATES_ROOT", "").strip()
+    resolved_templates = (
+        templates_root
+        or (Path(env_templates) if env_templates else None)
+        or resolve_bundled_path("templates")
+    )
     resolved_out_dir = contracts_out_dir or Path("data/contracts")
-    resolved_key = master_key or os.environ.get(sys_cfg.security.master_key_env) or generate_master_key()
+    resolved_enforce_auth = enforce_auth or os.environ.get("SLA_PUNK_ENFORCE_AUTH", "0") == "1"
+    resolved_db_url = (
+        database_url
+        if database_url is not None
+        else (None if db_path is not None else os.environ.get("DATABASE_URL"))
+    )
+    uses_postgres = bool(
+        resolved_db_url and resolved_db_url.strip().startswith(("postgres://", "postgresql://", "postgresql+psycopg://"))
+    )
+    if master_key is not None:
+        resolved_key = validate_master_key(master_key)
+    else:
+        resolved_key = resolve_or_persist_master_key(
+            db_path=resolved_db,
+            env_var=sys_cfg.security.master_key_env,
+            require_explicit=resolved_enforce_auth or uses_postgres,
+        )
     resolved_bg_user = break_glass_username or os.environ.get(
         sys_cfg.security.break_glass_admin.username_env, "admin"
     )
-    resolved_bg_hash = break_glass_password_hash or os.environ.get(
-        sys_cfg.security.break_glass_admin.password_hash_env, ""
+    raw_bg_hash = (
+        break_glass_password_hash
+        if break_glass_password_hash is not None
+        else os.environ.get(sys_cfg.security.break_glass_admin.password_hash_env, "")
     )
-    resolved_enforce_auth = enforce_auth or os.environ.get("SLA_PUNK_ENFORCE_AUTH", "0") == "1"
+    resolved_bg_hash = validate_break_glass_hash(raw_bg_hash)
     resolved_enable_mon = (
         enable_background_monitor
         if enable_background_monitor is not None
@@ -791,12 +830,12 @@ def create_app(
 
     db = create_storage_engine(
         db_path=resolved_db,
-        database_url=database_url if database_url is not None else (None if db_path is not None else os.environ.get("DATABASE_URL")),
+        database_url=resolved_db_url,
     )
     db.init_schema()
     jinja_env = Environment(loader=BaseLoader(), autoescape=True)
     session_mgr = SessionTokenManager(resolved_key)
-    pending_oidc_flows: dict[str, dict[str, str]] = {}
+    pending_oidc_flows: dict[str, dict[str, Any]] = {}
     auto_monitor = AutomaticSlaMonitor(
         storage=db,
         master_key=resolved_key,
@@ -809,6 +848,11 @@ def create_app(
             sys_cfg.scheduler.local_canary.enabled
             and sys_cfg.scheduler.local_canary.auto_detect_default_gateway
         ),
+        heartbeat_interval_sec=sys_cfg.scheduler.heartbeat_interval_sec,
+        auto_stagger_offsets=sys_cfg.scheduler.auto_stagger_offsets,
+        default_intervals_by_sla_pct=sys_cfg.scheduler.default_intervals_by_sla_pct,
+        workdays=sys_cfg.incident_engine.business_calendar.workdays,
+        country_holidays=sys_cfg.incident_engine.business_calendar.country_holidays,
     )
 
     @asynccontextmanager
@@ -856,15 +900,37 @@ def create_app(
             raise HTTPException(status_code=403, detail=f"Role `{claims.role.value}` is not permitted for this action.")
         return claims
 
+    def _prune_pending_oidc_flows(now_ts: float) -> None:
+        expired_keys = [
+            st
+            for st, item in pending_oidc_flows.items()
+            if now_ts - float(item.get("created_at", 0.0)) > _OIDC_FLOW_TTL_SEC
+        ]
+        for st in expired_keys:
+            pending_oidc_flows.pop(st, None)
+        while len(pending_oidc_flows) >= _OIDC_FLOW_MAX_PENDING:
+            oldest_state = next(iter(pending_oidc_flows))
+            pending_oidc_flows.pop(oldest_state, None)
+
     @app.get("/auth/login", response_class=HTMLResponse)
     def login_page() -> HTMLResponse:
         return _render_page(jinja_env, "Sign In", _LOGIN_TMPL)
 
     @app.post("/auth/break-glass", response_model=None)
     def break_glass_login(
+        request: Request,
         username: str = Form(...),
         password: str = Form(...),
     ) -> Response:
+        if not sys_cfg.security.break_glass_admin.enabled:
+            resp_disabled = _render_page(
+                jinja_env,
+                "Sign In",
+                _LOGIN_TMPL,
+                auth_error="Break-glass local admin login is disabled by system policy.",
+            )
+            resp_disabled.status_code = 403
+            return resp_disabled
         active_hash = _effective_bg_hash()
         user_ok = hmac.compare_digest(username.strip(), resolved_bg_user)
         pw_ok = bool(active_hash) and verify_break_glass_password(password, active_hash)
@@ -884,7 +950,13 @@ def create_app(
             auth_method="break_glass",
         )
         resp = RedirectResponse(url="/", status_code=303)
-        resp.set_cookie("slapunk_session", tok, httponly=True, samesite="lax")
+        resp.set_cookie(
+            "slapunk_session",
+            tok,
+            httponly=True,
+            samesite="lax",
+            secure=_is_https_request(request),
+        )
         return resp
 
     @app.get("/auth/logout")
@@ -896,19 +968,29 @@ def create_app(
     @app.get("/auth/oidc/{provider}/start")
     def oidc_start(provider: str, request: Request) -> RedirectResponse:
         prov = SsoProviderType(provider)
+        if sys_cfg.sso.active_providers and prov.value not in sys_cfg.sso.active_providers:
+            raise HTTPException(
+                status_code=403,
+                detail=f"SSO provider `{prov.value}` is not enabled in `sso.active_providers`.",
+            )
         sso_cfg = db.get_sso_connector(prov.value)
         if sso_cfg is None:
             raise HTTPException(status_code=400, detail=f"SSO provider `{prov.value}` is not configured yet.")
 
+        now_ts = time.time()
+        _prune_pending_oidc_flows(now_ts)
         verifier, challenge = generate_pkce_pair()
         state = secrets.token_urlsafe(24)
         nonce = secrets.token_urlsafe(24)
         redirect_uri = str(request.url_for("oidc_callback", provider=prov.value))
+        if _is_https_request(request) and redirect_uri.startswith("http://"):
+            redirect_uri = "https://" + redirect_uri.removeprefix("http://")
         pending_oidc_flows[state] = {
             "provider": prov.value,
             "verifier": verifier,
             "nonce": nonce,
             "redirect_uri": redirect_uri,
+            "created_at": now_ts,
         }
         auth_url = build_oidc_authorization_url(
             provider=prov,
@@ -922,7 +1004,8 @@ def create_app(
         return RedirectResponse(url=auth_url, status_code=302)
 
     @app.get("/auth/oidc/{provider}/callback")
-    async def oidc_callback(provider: str, code: str, state: str) -> RedirectResponse:
+    async def oidc_callback(provider: str, code: str, state: str, request: Request) -> RedirectResponse:
+        _prune_pending_oidc_flows(time.time())
         flow = pending_oidc_flows.pop(state, None)
         if flow is None or flow["provider"] != provider:
             raise HTTPException(status_code=400, detail="Invalid or expired OIDC state.")
@@ -956,7 +1039,13 @@ def create_app(
 
         tok = session_mgr.issue_token(email=claims.email, role=claims.role, auth_method=prov.value)
         resp = RedirectResponse(url="/", status_code=303)
-        resp.set_cookie("slapunk_session", tok, httponly=True, samesite="lax")
+        resp.set_cookie(
+            "slapunk_session",
+            tok,
+            httponly=True,
+            samesite="lax",
+            secure=_is_https_request(request),
+        )
         return resp
 
     def _incident_context(inc_row: dict[str, Any], contract: MonitoredServiceContract | None) -> dict[str, Any]:
@@ -1042,6 +1131,8 @@ def create_app(
             for s in compute_staggered_offsets(
                 contracts,
                 min_gap_sec=sys_cfg.scheduler.min_same_interface_gap_sec,
+                auto_stagger=sys_cfg.scheduler.auto_stagger_offsets,
+                default_intervals_by_sla_pct=sys_cfg.scheduler.default_intervals_by_sla_pct,
             )
             if not s.is_heavy_probe
         }
@@ -1210,7 +1301,16 @@ def create_app(
             raise HTTPException(status_code=404, detail="Preset not found.")
 
         contract = validate_contract_yaml(preset_file)
-        contract.service_identifier = service_identifier.strip()
+        cleaned_id = service_identifier.strip()
+        contract.service_identifier = cleaned_id
+        if cleaned_id and not cleaned_id.startswith("REPLACE-") and contract.probe_config.target:
+            okta_host = cleaned_id if ".okta." in cleaned_id else f"{cleaned_id}.okta.com"
+            contract.probe_config.target = (
+                contract.probe_config.target.replace("${ENTRA_TENANT_ID}", cleaned_id)
+                .replace("${GOOGLE_WORKSPACE_DOMAIN}", cleaned_id)
+                .replace("REPLACE-WITH-OKTA-ORG-DOMAIN", cleaned_id)
+                .replace("REPLACE-ORG.okta.com", okta_host)
+            )
         db.upsert_contract(contract)
         return RedirectResponse(url="/", status_code=303)
 
@@ -1314,7 +1414,12 @@ def create_app(
             contract,
             single_incident_minutes=inc_obj.downtime_minutes,
         )
-        deadlines = compute_claim_deadlines(end_dt, contract.credit_rules)
+        deadlines = compute_claim_deadlines(
+            end_dt,
+            contract.credit_rules,
+            workdays=sys_cfg.incident_engine.business_calendar.workdays,
+            country_holidays=sys_cfg.incident_engine.business_calendar.country_holidays,
+        )
         pkgs = build_breach_notification_packages(contract, inc_obj, bundles, est, deadlines)
         hd_html = pkgs[0].body_html if pkgs else ""
 

@@ -11,7 +11,7 @@ monitored_service:
     billing_cycle_anchor_day: 1
   probe_config:
     source_binding: null
-    local_gateway_canary: "192.168.1.1"
+    local_gateway_canary: null # Auto-detected from host routing table; or set explicit LAN gateway IP
     target: "1.1.1.1"
     recommended_interval_sec: 900
     breach_consecutive_failures: 3

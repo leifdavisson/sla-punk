@@ -10,6 +10,7 @@ import re
 import shlex
 import shutil
 import socket
+import sys
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -19,9 +20,15 @@ from urllib.parse import urlparse
 import httpx
 
 _LOSS_RE = re.compile(r"(?P<loss>\d+(?:\.\d+)?)%\s+packet\s+loss")
+_WIN_LOSS_RE = re.compile(r"\((?P<loss>\d+(?:\.\d+)?)%\s+loss\)", re.IGNORECASE)
 _RTT_RE = re.compile(
     r"(?:rtt|round-trip)\s+min/avg/max/(?:mdev|stddev)\s*=\s*"
     r"(?P<min>\d+(?:\.\d+)?)/(?P<avg>\d+(?:\.\d+)?)/(?P<max>\d+(?:\.\d+)?)/(?P<jitter>\d+(?:\.\d+)?)\s*ms"
+)
+_WIN_RTT_RE = re.compile(
+    r"Minimum\s*=\s*(?P<min>\d+(?:\.\d+)?)ms,\s*Maximum\s*=\s*(?P<max>\d+(?:\.\d+)?)ms,\s*"
+    r"Average\s*=\s*(?P<avg>\d+(?:\.\d+)?)ms",
+    re.IGNORECASE,
 )
 _SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9._:%/\[\]-]+$")
 
@@ -56,18 +63,55 @@ def _validate_target_token(value: str, label: str = "Invalid probe target") -> s
     return cleaned
 
 
-def _extract_host_from_target(target: str) -> str:
+def parse_target_host_and_port(
+    target: str,
+    default_port: int | None = None,
+) -> tuple[str, int | None]:
+    """Parse URL, bare IPv4/IPv6, `[ipv6]:port`, `[ipv6]`, `host:port`, or hostname into `(host, port)`."""
     cleaned = _validate_target_token(target)
     if "://" in cleaned:
         parsed = urlparse(cleaned)
         if not parsed.hostname:
             raise ValueError(f"Invalid probe target URL: {target!r}")
-        return _validate_target_token(parsed.hostname)
-    if ":" in cleaned and not cleaned.startswith("["):
-        host, _, _ = cleaned.rpartition(":")
-        if host and "." in host:
-            return _validate_target_token(host)
-    return cleaned
+        scheme_port = 443 if parsed.scheme == "https" else 80
+        resolved_port = parsed.port or (default_port if default_port is not None else scheme_port)
+        return _validate_target_token(parsed.hostname), resolved_port
+
+    # Bare IPv4 or bare IPv6 literal (e.g. `8.8.8.8`, `2606:4700:4700::1111`, `::1`)
+    try:
+        ipaddress.ip_address(cleaned)
+        return cleaned, default_port
+    except ValueError:
+        pass
+
+    # Bracketed IPv6 literal with or without port (`[2606:4700:4700::1111]:443` or `[::1]`)
+    if cleaned.startswith("["):
+        if "]:" in cleaned:
+            raw_host, _, port_part = cleaned[1:].partition("]:")
+            ipaddress.ip_address(raw_host)
+            return raw_host, int(port_part)
+        if cleaned.endswith("]"):
+            raw_host = cleaned[1:-1]
+            ipaddress.ip_address(raw_host)
+            return raw_host, default_port
+        raise ValueError(f"Malformed bracketed IPv6 target: {target!r}")
+
+    if ":" in cleaned:
+        host_part, _, port_part = cleaned.rpartition(":")
+        if not host_part:
+            raise ValueError(f"Invalid probe target: {target!r}")
+        return _validate_target_token(host_part), int(port_part)
+
+    return cleaned, default_port
+
+
+def _format_host_port(host: str, port: int) -> str:
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+
+
+def _extract_host_from_target(target: str) -> str:
+    host, _ = parse_target_host_and_port(target)
+    return host
 
 
 def build_ping_command(
@@ -75,9 +119,38 @@ def build_ping_command(
     source_binding: str | None = None,
     count: int = 4,
     timeout_sec: int = 2,
+    platform_name: str | None = None,
 ) -> list[str]:
     host = _extract_host_from_target(target)
-    cmd = ["ping", "-n", "-c", str(max(1, int(count))), "-W", str(max(1, int(timeout_sec)))]
+    plat = (platform_name or sys.platform).lower()
+    pkt_count = str(max(1, int(count)))
+    t_sec = max(1, int(timeout_sec))
+
+    if plat.startswith("win"):
+        cmd = ["ping", "-n", pkt_count, "-w", str(t_sec * 1000)]
+        if source_binding:
+            nic = _validate_target_token(source_binding, label="Invalid source_binding")
+            try:
+                ipaddress.ip_address(nic)
+                cmd.extend(["-S", nic])
+            except ValueError:
+                pass
+        cmd.append(host)
+        return cmd
+
+    if plat == "darwin":
+        cmd = ["ping", "-n", "-c", pkt_count, "-W", str(t_sec * 1000)]
+        if source_binding:
+            nic = _validate_target_token(source_binding, label="Invalid source_binding")
+            try:
+                ipaddress.ip_address(nic)
+                cmd.extend(["-S", nic])
+            except ValueError:
+                cmd.extend(["-b", nic])
+        cmd.append(host)
+        return cmd
+
+    cmd = ["ping", "-n", "-c", pkt_count, "-W", str(t_sec)]
     if source_binding:
         nic = _validate_target_token(source_binding, label="Invalid source_binding")
         cmd.extend(["-I", nic])
@@ -87,12 +160,21 @@ def build_ping_command(
 
 def parse_ping_output(stdout: str, timestamp_utc: datetime | None = None) -> ProbeResult:
     ts = timestamp_utc or datetime.now(UTC)
-    loss_match = _LOSS_RE.search(stdout)
+    loss_match = _LOSS_RE.search(stdout) or _WIN_LOSS_RE.search(stdout)
     loss_pct = float(loss_match.group("loss")) if loss_match else 100.0
 
     rtt_match = _RTT_RE.search(stdout)
-    avg_ms = float(rtt_match.group("avg")) if rtt_match else None
-    jitter_ms = float(rtt_match.group("jitter")) if rtt_match else None
+    if rtt_match:
+        avg_ms: float | None = float(rtt_match.group("avg"))
+        jitter_ms: float | None = float(rtt_match.group("jitter"))
+    else:
+        win_rtt = _WIN_RTT_RE.search(stdout)
+        avg_ms = float(win_rtt.group("avg")) if win_rtt else None
+        jitter_ms = (
+            round((float(win_rtt.group("max")) - float(win_rtt.group("min"))) / 2.0, 3)
+            if win_rtt
+            else None
+        )
 
     succeeded = loss_match is not None and loss_pct < 100.0
     return ProbeResult(
@@ -166,23 +248,33 @@ class IcmpPingProbe:
         timeout_sec = int(options.get("timeout_sec", 2))
         cmd = build_ping_command(target, source_binding=source_binding, count=count, timeout_sec=timeout_sec)
         cmd_str = shlex.join(cmd)
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-        )
+        ts = datetime.now(UTC)
         try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+            )
             out_bytes, _ = await asyncio.wait_for(proc.communicate(), timeout=count * timeout_sec + 5)
         except TimeoutError:
             proc.kill()
             await proc.communicate()
             return ProbeResult(
                 probe_type=self.name,
-                timestamp_utc=datetime.now(UTC),
+                timestamp_utc=ts,
                 succeeded=False,
                 packet_loss_pct=100.0,
                 executed_command=cmd_str,
                 raw_output="ICMP probe subprocess timed out.",
+            )
+        except OSError as exc:
+            return ProbeResult(
+                probe_type=self.name,
+                timestamp_utc=ts,
+                succeeded=False,
+                packet_loss_pct=100.0,
+                executed_command=cmd_str,
+                raw_output=f"ICMP ping binary failed to execute: {exc}",
             )
         parsed = parse_ping_output(out_bytes.decode("utf-8", errors="replace"))
         parsed.executed_command = cmd_str
@@ -197,19 +289,8 @@ class TcpConnectProbe:
     async def execute(self, target: str, source_binding: str | None = None, **options: Any) -> ProbeResult:
         timeout_sec = float(options.get("timeout_sec", 3.0))
         default_port = int(options.get("port", 443))
-        cleaned = _validate_target_token(target)
-
-        if "://" in cleaned:
-            parsed = urlparse(cleaned)
-            host = _validate_target_token(parsed.hostname or "")
-            port = parsed.port or (443 if parsed.scheme == "https" else 80)
-        elif ":" in cleaned and not cleaned.startswith("["):
-            host_part, _, port_part = cleaned.rpartition(":")
-            host = _validate_target_token(host_part)
-            port = int(port_part)
-        else:
-            host = cleaned
-            port = default_port
+        host, parsed_port = parse_target_host_and_port(target, default_port=default_port)
+        port = parsed_port if parsed_port is not None else default_port
 
         local_addr: tuple[str, int] | None = None
         if source_binding:
@@ -220,7 +301,8 @@ class TcpConnectProbe:
                 local_addr = None
 
         ts = datetime.now(UTC)
-        cmd_str = f"tcp://{host}:{port}" + (f" (bind={source_binding})" if source_binding else "")
+        hp_label = _format_host_port(host, port)
+        cmd_str = f"tcp://{hp_label}" + (f" (bind={source_binding})" if source_binding else "")
         start = time.perf_counter()
         try:
             _, writer = await asyncio.wait_for(
@@ -237,7 +319,7 @@ class TcpConnectProbe:
                 latency_ms=round(elapsed_ms, 3),
                 packet_loss_pct=0.0,
                 executed_command=cmd_str,
-                raw_output=f"TCP connect {host}:{port} succeeded in {elapsed_ms:.2f} ms",
+                raw_output=f"TCP connect {hp_label} succeeded in {elapsed_ms:.2f} ms",
             )
         except (OSError, TimeoutError) as exc:
             return ProbeResult(
@@ -246,7 +328,7 @@ class TcpConnectProbe:
                 succeeded=False,
                 packet_loss_pct=100.0,
                 executed_command=cmd_str,
-                raw_output=f"TCP connect {host}:{port} failed: {exc}",
+                raw_output=f"TCP connect {hp_label} failed: {exc}",
             )
 
 
@@ -260,12 +342,12 @@ class MtrPathProbe:
         cmd = build_mtr_command(target, source_binding=source_binding, count=count)
         cmd_str = shlex.join(cmd)
         ts = datetime.now(UTC)
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
         try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
             out_bytes, err_bytes = await asyncio.wait_for(proc.communicate(), timeout=count * 3 + 10)
         except TimeoutError:
             proc.kill()
@@ -277,6 +359,15 @@ class MtrPathProbe:
                 packet_loss_pct=100.0,
                 executed_command=cmd_str,
                 raw_output="MTR subprocess timed out.",
+            )
+        except OSError as exc:
+            return ProbeResult(
+                probe_type=self.name,
+                timestamp_utc=ts,
+                succeeded=False,
+                packet_loss_pct=100.0,
+                executed_command=cmd_str,
+                raw_output=f"MTR binary unavailable or failed to execute: {exc}",
             )
 
         stdout = out_bytes.decode("utf-8", errors="replace").strip()
@@ -374,15 +465,9 @@ def build_iperf3_command(
     port: int | None = None,
 ) -> list[str]:
     """Build safe, bandwidth-capped `iperf3 -J` client invocation."""
-    cleaned = _validate_target_token(target)
-    resolved_port: int | None = int(port) if port is not None else None
-    if ":" in cleaned and not cleaned.startswith("["):
-        host_part, _, port_part = cleaned.rpartition(":")
-        host = _validate_target_token(host_part)
-        if resolved_port is None:
-            resolved_port = int(port_part)
-    else:
-        host = cleaned
+    explicit_port: int | None = int(port) if port is not None else None
+    host, parsed_port = parse_target_host_and_port(target, default_port=None)
+    resolved_port = explicit_port if explicit_port is not None else parsed_port
 
     cmd = ["iperf3", "-J", "-c", host, "-t", str(max(1, int(duration_sec)))]
     if resolved_port is not None:
@@ -465,12 +550,12 @@ class Iperf3BandwidthProbe:
         lock_ctx = self._lock_registry.acquire(source_binding) if self._lock_registry else nullcontext()
         ts = datetime.now(UTC)
         async with lock_ctx:
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
             try:
+                proc = await asyncio.create_subprocess_exec(
+                    *cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
                 out_bytes, err_bytes = await asyncio.wait_for(
                     proc.communicate(),
                     timeout=duration_sec + 10,
@@ -485,6 +570,15 @@ class Iperf3BandwidthProbe:
                     packet_loss_pct=100.0,
                     executed_command=cmd_str,
                     raw_output="iperf3 subprocess timed out.",
+                )
+            except OSError as exc:
+                return ProbeResult(
+                    probe_type=self.name,
+                    timestamp_utc=ts,
+                    succeeded=False,
+                    packet_loss_pct=100.0,
+                    executed_command=cmd_str,
+                    raw_output=f"iperf3 binary unavailable or failed to execute: {exc}",
                 )
 
         stdout = out_bytes.decode("utf-8", errors="replace").strip()
@@ -829,21 +923,11 @@ class UdpDataPlaneProbe:
         dscp = int(options.get("dscp", 0))
         payload_size = max(24, min(1400, int(options.get("payload_size", 64))))
         default_port = int(options.get("port", 862))  # RFC 5357 TWAMP default UDP reflector port
+        host, parsed_port = parse_target_host_and_port(target, default_port=default_port)
+        port = parsed_port if parsed_port is not None else default_port
+        hp_label = _format_host_port(host, port)
 
-        cleaned = _validate_target_token(target)
-        if "://" in cleaned:
-            parsed = urlparse(cleaned)
-            host = _validate_target_token(parsed.hostname or "")
-            port = parsed.port or default_port
-        elif ":" in cleaned and not cleaned.startswith("["):
-            host_part, _, port_part = cleaned.rpartition(":")
-            host = _validate_target_token(host_part)
-            port = int(port_part)
-        else:
-            host = cleaned
-            port = default_port
-
-        cmd_str = f"udp://{host}:{port} (count={count}, dscp={dscp})" + (
+        cmd_str = f"udp://{hp_label} (count={count}, dscp={dscp})" + (
             f" (bind={source_binding})" if source_binding else ""
         )
         ts = datetime.now(UTC)
@@ -865,7 +949,7 @@ class UdpDataPlaneProbe:
                 succeeded=False,
                 packet_loss_pct=100.0,
                 executed_command=cmd_str,
-                raw_output=f"UDP data-plane probe {host}:{port} failed: {exc}",
+                raw_output=f"UDP data-plane probe {hp_label} failed: {exc}",
             )
 
         received = len(rtts)
@@ -1290,6 +1374,37 @@ class OidcDeepHealthProbe:
                 executed_command=cmd_str,
                 raw_output=f"OIDC deep check {url} failed: {exc}",
             )
+
+
+_PROBE_REQUIRED_BINARIES: dict[str, tuple[tuple[str, ...], str]] = {
+    "icmp": (("ping",), "Install `iputils-ping` (Linux) or ensure `ping` is on PATH."),
+    "mtr": (("mtr",), "Install `mtr-tiny` / `mtr` so Stage-2 hop-by-hop arbitration traces can run."),
+    "ecmp_trace": (("trip", "mtr"), "Install `trippy` (`trip`) or `mtr-tiny` (`mtr`) for ECMP flow traces."),
+    "iperf3": (("iperf3",), "Install `iperf3` so scheduled heavy bandwidth SLA probes can run."),
+    "ethr": (("ethr",), "Install Microsoft `ethr` on PATH for `ethr` probes."),
+}
+
+
+def check_probe_binaries_preflight(contracts: list[Any]) -> list[str]:
+    """Check upfront whether active contracts reference external diagnostic binaries missing from PATH."""
+    needed_probes: set[str] = set()
+    for c in contracts:
+        p_cfg = getattr(c, "probe_config", None)
+        if p_cfg is None or not getattr(p_cfg, "is_probe_ready", False):
+            continue
+        needed_probes.update(getattr(p_cfg, "lightweight_probes", []) or [])
+        needed_probes.update(getattr(p_cfg, "heavy_probes", []) or [])
+
+    warnings: list[str] = []
+    for probe_name in sorted(needed_probes):
+        req = _PROBE_REQUIRED_BINARIES.get(probe_name)
+        if req is None:
+            continue
+        candidate_bins, hint = req
+        if not any(shutil.which(b) for b in candidate_bins):
+            bins_str = " or ".join(f"`{b}`" for b in candidate_bins)
+            warnings.append(f"Probe `{probe_name}` requires {bins_str} on PATH, which was not found. {hint}")
+    return warnings
 
 
 def get_probe_plugin(name: str, plugins_dir: Path | None = None) -> ProbePlugin:

@@ -221,6 +221,7 @@ async def test_local_gateway_canary_failure_prevents_false_carrier_incident(
         project_root / "templates/providers/isp/att_dedicated_internet.yaml"
     )
     att.service_identifier = "ADI-LAN-DOWN"
+    att.probe_config.local_gateway_canary = "192.168.1.1"
     db.upsert_contract(att)
 
     # Both WAN target (8.8.8.8) AND local LAN gateway canary (192.168.1.1) fail!
